@@ -48,6 +48,12 @@ test("a session with no record gets nothing, and the command runs as usual", asy
   assert.deepEqual(await withStdin(prompt("/whoami", "s-unknown"), () => runHook("claude")), {});
 });
 
+test("a new session shows its address under the banner of Claude Code", async () => {
+  const start = (id) => JSON.stringify({ session_id: id, hook_event_name: "SessionStart", source: "startup", cwd: ROOT });
+  assert.deepEqual(await withStdin(start("s-whoami"), () => runHook("claude")), { systemMessage: "openmsg: claude:api-worker" });
+  assert.deepEqual(await withStdin(start("s-unknown"), () => runHook("claude")), {});
+});
+
 test("install adds one UserPromptSubmit hook, and keeps the hooks of the user", () => {
   const theirs = { hooks: [{ type: "command", command: "~/.claude/hooks/mine.sh" }] };
   const twice = claudeConfig(claudeConfig({ hooks: { UserPromptSubmit: [theirs] } }, "openmsg"), "openmsg");

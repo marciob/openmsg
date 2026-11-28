@@ -126,17 +126,23 @@ export async function runHook(vendor, eventArg = null) {
   if (vendor === "claude" && info.event === "UserPromptSubmit") return whoami(input, info);
 
   if (vendor === "claude") {
+    // At the start of a session, Claude Code shows the systemMessage to the
+    // user under its banner, and the model does not read it. The record of
+    // the session exists before the hook runs.
+    const name = info.event === "SessionStart" && info.id !== "unknown" ? claudeSessionName(info.id) : null;
+    const banner = name ? { systemMessage: `openmsg: claude:${name}` } : {};
     const taken = projectbox
       .take(info.cwd)
       .map((t) => t.message)
       .filter(within)
       .filter((m) => !fromAnotherPerson(m) || takeRemote(m, info.id));
-    if (taken.length === 0) return {};
+    if (taken.length === 0) return banner;
     // The mailbox of a Claude session goes by its name. The session record
     // holds the name, and a reply looks there.
     const agent = claudeAgents().find((a) => a.id === info.id) ?? { vendor, id: info.id, cwd: info.cwd };
     for (const m of taken) mailbox.put(agent, m, "delivered");
     return {
+      ...banner,
       hookSpecificOutput: {
         hookEventName: "SessionStart",
         additionalContext: taken.map(textFor).join("\n\n"),
