@@ -280,6 +280,41 @@ a header.
 If Claude says that a sign-in is necessary, the header is missing. Keep
 **No sign in**, and add the header again.
 
+## Open and close a session from a chat
+
+A chat can open a Claude Code session on your Mac, and close it, with no
+other session between them. Give it the directories where it can do that:
+
+```
+openmsg mcp add chatgpt --spawn ~/Desktop/dev
+```
+
+Run this command in your own terminal. It refuses inside a session of an
+agent. The chat then gets two more tools:
+
+- `open_session` opens a session in that directory, or in a directory under
+  it, and a window of Terminal.app shows it. The agent is Claude Code, Codex,
+  OpenCode, or agy (the CLI of Gemini). With `openmsg mcp trust`, the chat can
+  also give the first task. Codex, OpenCode, and agy need that task, because
+  openmsg sees them only after their first turn.
+- `close_session` closes a session that openmsg opened, its tmux session, and
+  its window. It never closes the operator or a session that you opened.
+
+It needs tmux. The window is a window of Terminal.app, on macOS only: on
+another system, attach with the `tmux attach` command that the tool gives.
+macOS asks one time for each program that controls Terminal.app, for
+example `tunnel-client-runtime` for ChatGPT and `node` for a server of HTTP.
+OpenCode must be version 2 or later.
+
+Each tool is a write, so the chat asks you first. A folder that Claude Code
+does not trust yet stays closed: open one session there yourself, one time.
+The same holds for agy, and for Codex in a git repository.
+To write to an OpenCode or agy session, the chat needs `--allow "opencode:*"`
+and `--allow "agy:*"`. `~/.openmsg/mcp-sessions.jsonl` holds each open and
+each close. The same agents open from a terminal with
+`openmsg spawn <dir> --agent codex --prompt "<task>"`. To stop:
+`openmsg mcp add chatgpt --no-spawn`.
+
 ## A bot on another machine
 
 A bot on its own machine, such as a hosted agent that wakes on an HTTP

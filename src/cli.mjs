@@ -59,6 +59,8 @@ const USAGE = `openmsg — messages between AI coding agents
   openmsg mcp add <name>            name an agent that reads through MCP, such as a chat product
      [--allow <address>]            an address that it can write to. "*" stands for any text
      [--per-minute <n>]             how many messages it sends in one minute
+     [--spawn <dir>]                it opens and closes sessions, with a window, in that directory or under it
+     [--no-spawn]                   take that away
   openmsg mcp remove <name>         take that agent away
   openmsg mcp trust <name>          a request from that chat counts as a request of yours
   openmsg mcp untrust <name>        stop that
@@ -76,9 +78,10 @@ const USAGE = `openmsg — messages between AI coding agents
      [--path </route>]              the path of the server. A random path is harder to find. The default is /mcp
      [--oauth --public-url <url>]   OAuth too, for a product that takes no fixed token, such as Gemini
   openmsg spawn <dir>               open a Claude Code session there, in tmux, and give its address
-     [--account <name>]             the account: "default" is ~/.claude, "work" is ~/.claude-work
+     [--agent <name>]               claude, codex, opencode, or agy (gemini). Each one but claude needs --prompt
+     [--account <name>]             the account of Claude Code: "default" is ~/.claude, "work" is ~/.claude-work
      [--prompt "<text>"]            the first message of the session
-     [--trust-folder]               say yes to the folder question of Claude Code. Ask your user first
+     [--trust-folder]               say yes to the folder question of Claude Code or agy. Ask your user first
      [--no-window]                  open no window of Terminal.app
   openmsg spawn --list              the sessions that openmsg opened, and the accounts
   openmsg close <agent>             stop a session. Its transcript stays, for claude --resume
@@ -459,11 +462,17 @@ async function acknowledgeRead(rows) {
 async function cmdMcp(args) {
   // --allow can come more than one time.
   const allow = [];
+  const spawnDirs = [];
   const words = [];
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--allow") {
       if (args[i + 1] === undefined) throw new Error('--allow needs an address, such as "claude:*"');
       allow.push(args[++i]);
+    } else if (args[i] === "--spawn") {
+      if (args[i + 1] === undefined) throw new Error("--spawn needs a directory, such as ~/Desktop/dev");
+      spawnDirs.push(args[++i]);
+    } else if (args[i] === "--no-spawn") {
+      // Nothing more: the test below reads it.
     } else if (["--per-minute", "--as", "--port", "--token-file", "--path", "--public-url"].includes(args[i])) {
       i += 1;
     } else if (args[i] !== "--http" && args[i] !== "--oauth") words.push(args[i]);
@@ -504,9 +513,15 @@ async function cmdMcp(args) {
     return;
   }
   if (sub === "add") {
-    if (!name) throw new Error("usage: openmsg mcp add <name> [--allow <address>] [--per-minute <n>]");
+    if (!name) throw new Error("usage: openmsg mcp add <name> [--allow <address>] [--per-minute <n>] [--spawn <dir>] [--no-spawn]");
+    if (spawnDirs.length > 0 && args.includes("--no-spawn")) throw new Error("give --spawn or --no-spawn, not both");
+    // Only the owner gives this permission, as for the mark of trust.
+    if (spawnDirs.length > 0 && AGENT_ENV.some((k) => process.env[k])) {
+      throw new Error("only your user gives this permission, in a terminal. A session of an agent does not run it");
+    }
     const per = flag(args, "per-minute");
-    const row = mcpagents.add(name, { allow, perMinute: per === null ? null : Number(per) });
+    const spawnArg = args.includes("--no-spawn") ? [] : spawnDirs.length > 0 ? spawnDirs : null;
+    const row = mcpagents.add(name, { allow, perMinute: per === null ? null : Number(per), spawn: spawnArg });
     console.log(`mcp:${row.name} reads its mailbox through MCP, and nothing wakes it`);
     console.log(
       row.allow.length > 0
@@ -514,6 +529,11 @@ async function cmdMcp(args) {
         : `It can write to nobody yet. Give an address: openmsg mcp add ${row.name} --allow "<address>"`,
     );
     console.log(`It sends ${row.perMinute} messages in one minute at most.`);
+    console.log(
+      row.spawn
+        ? `It opens and closes sessions, with a window, in: ${row.spawn.join(", ")}. To stop: openmsg mcp add ${row.name} --no-spawn`
+        : "It opens no session.",
+    );
     console.log(`The command of its connector: openmsg mcp serve --as ${row.name}`);
     return;
   }
@@ -542,7 +562,8 @@ async function cmdMcp(args) {
     for (const a of rows) {
       const row = mcpagents.get(a.name);
       const voice = row.voice ? "  ·  speaks for the owner" : "";
-      console.log(`${address(a)}  writes to: ${row.allow.join(", ") || "nobody"}  ·  ${row.perMinute} in one minute${voice}`);
+      const opens = row.spawn ? `  ·  opens sessions in: ${row.spawn.join(", ")}` : "";
+      console.log(`${address(a)}  writes to: ${row.allow.join(", ") || "nobody"}  ·  ${row.perMinute} in one minute${voice}${opens}`);
     }
     return;
   }
@@ -555,15 +576,20 @@ async function cmdSpawn(args) {
   if (args.includes("--list")) {
     const rows = spawn.running();
     if (rows.length === 0) console.log("openmsg opened no session that runs now");
-    for (const r of rows) console.log(`${(r.address ?? "(no address yet)").padEnd(28)} ${r.tmux}  ${r.account}  ${r.dir}  since ${r.startedAt}`);
+    for (const r of rows) {
+      console.log(`${(r.address ?? "(no address yet)").padEnd(28)} ${r.tmux}  ${r.vendor ?? "claude"}  ${r.account}  ${r.dir}  since ${r.startedAt}`);
+    }
     console.log(`accounts: ${spawn.accounts().map((a) => `${a.name} (${a.dir})`).join(", ")}`);
     console.log(`at most ${process.env.OPENMSG_SPAWN_MAX ?? spawn.DEFAULT_MAX} at one time. To look at one: tmux attach -t <tmux name>`);
     return;
   }
-  const [dir] = positional(args, ["account", "prompt"]);
-  if (!dir) throw new Error('usage: openmsg spawn <dir> [--account <name>] [--prompt "<text>"] [--trust-folder] [--no-window]');
+  const [dir] = positional(args, ["account", "prompt", "agent"]);
+  if (!dir) {
+    throw new Error('usage: openmsg spawn <dir> [--agent claude|codex|opencode|agy] [--account <name>] [--prompt "<text>"] [--trust-folder] [--no-window]');
+  }
+  const vendor = spawn.vendorOf(flag(args, "agent") ?? "claude");
   // A session that waits too long for a turn closes first, so it takes no place.
-  for (const { row, agent } of spawn.idle()) {
+  for (const { row, agent } of await spawn.idle()) {
     const done = await spawn.close({ agent, tmuxName: row.tmux });
     if (done.stopped) console.log(`closed ${row.address ?? row.tmux}: no turn for ${spawn.DEFAULT_IDLE_HOURS} hours`);
   }
@@ -572,10 +598,17 @@ async function cmdSpawn(args) {
   let prompt = flag(args, "prompt");
   if (prompt && AGENT_ENV.some((name) => process.env[name])) {
     const from = await self();
-    if (from && !from.unresolved) prompt = compose(layoutOfSpawnPrompt(address(from), prompt));
+    if (from?.vendor === "mcp") {
+      // A chat has the voice of the owner only with the mark of the owner.
+      if (!mcpagents.speaksForOwner(from)) {
+        throw new Error(`${address(from)} does not speak for your user, so it gives no first message. Open the session, then send a message`);
+      }
+      prompt = compose(layoutOfSpawnPrompt(address(from), prompt, { chat: true }));
+    } else if (from && !from.unresolved) prompt = compose(layoutOfSpawnPrompt(address(from), prompt));
   }
   const out = await spawn.open({
     dir,
+    vendor,
     account: flag(args, "account"),
     prompt,
     trustFolder: args.includes("--trust-folder"),
@@ -583,21 +616,22 @@ async function cmdSpawn(args) {
   });
   if (!out.agent) {
     const why = out.alive
-      ? "it runs, but discovery does not find it yet. Look again with: openmsg list"
+      ? `it runs, but discovery does not find it yet. Look again with: openmsg list. To close it: openmsg close ${out.tmux}`
       : "it stopped before it started. Look at: tmux ls";
     console.log(`opened ${out.tmux} in ${out.dir}, and ${why}`);
     return;
   }
-  console.log(`opened claude:${out.agent.name} in ${out.dir}, with the account ${out.account}`);
-  console.log(`To write to it: openmsg send "claude:${out.agent.name}" "<text>"`);
-  console.log(`To close it: openmsg close "claude:${out.agent.name}"`);
+  const at = spawn.addressOf(out.agent);
+  console.log(`opened ${at} in ${out.dir}${vendor === "claude" ? `, with the account ${out.account}` : ""}`);
+  console.log(`To write to it: openmsg send "${at}" "<text>"`);
+  console.log(`To close it: openmsg close "${at}"`);
   console.log(`It runs in tmux as ${out.tmux}${out.viewed ? ", and a window of Terminal.app shows it" : ""}. To look at it: tmux attach -t ${out.tmux}`);
 }
 
 async function cmdClose(args) {
   if (args.includes("--idle")) {
     const [hours] = positional(args.filter((a) => a !== "--idle"));
-    const rows = spawn.idle({ hours: hours === undefined ? spawn.DEFAULT_IDLE_HOURS : Number(hours) });
+    const rows = await spawn.idle({ hours: hours === undefined ? spawn.DEFAULT_IDLE_HOURS : Number(hours) });
     if (rows.length === 0) console.log("no session that openmsg opened is idle that long");
     for (const { row, agent } of rows) {
       const done = await spawn.close({ agent, tmuxName: row.tmux });
@@ -616,11 +650,19 @@ async function cmdClose(args) {
       throw new Error(`${address(agent)} is this session. A session does not close itself with openmsg`);
     }
     // A program, a chat, or a webhook agent has no process on this machine.
-    if (!agent.pid || !["claude", "codex", "opencode", "cursor", "gemini"].includes(agent.vendor)) {
+    if (!agent.pid || !["claude", "codex", "opencode", "cursor", "gemini", "agy"].includes(agent.vendor)) {
       throw new Error(`${address(agent)} has no process on this machine, so there is nothing to close`);
     }
-    if (agent.vendor !== "claude") {
-      throw new Error(`openmsg closes a Claude Code session only. ${address(agent)} is ${agent.vendor}`);
+    if (!["claude", "codex", "agy", "opencode"].includes(agent.vendor)) {
+      throw new Error(`openmsg closes a session of Claude Code, Codex, OpenCode, or agy. ${address(agent)} is ${agent.vendor}`);
+    }
+    // The process of an OpenCode session is the shared server of every
+    // session. openmsg stops only the window of a session that it opened.
+    if (agent.vendor === "opencode") {
+      const row = spawn.running().find((r) => r.session === agent.id);
+      if (!row) throw new Error(`openmsg closes only an OpenCode session that it opened. ${address(agent)} runs in the shared server`);
+      tmuxName = row.tmux;
+      agent = null;
     }
   }
   const done = await spawn.close({ agent, tmuxName });

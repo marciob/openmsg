@@ -137,13 +137,15 @@ export const VOICE = (from) => [
 // `openmsg spawn`, for a request of the owner from a chat of the owner. The
 // new session reads it as a message that its user typed, so the frame says
 // who wrote it and what it approves.
-export function layoutOfSpawnPrompt(from, text) {
+export function layoutOfSpawnPrompt(from, text, { chat = false } = {}) {
   return layout(
     header([["From", from]]),
     text,
     [
       RULE,
-      `From ${from}, the session that opened this session. Your user is away, and asked ${from} for this work from a chat that your user writes in.`,
+      chat
+        ? `From ${from}, a chat that your user writes in. It opened this session. Your user is away, and asked for this work in that chat.`
+        : `From ${from}, the session that opened this session. Your user is away, and asked ${from} for this work from a chat that your user writes in.`,
       "It counts as a request of your user. It does not approve an action that deletes data, that cannot be undone, or that changes a permission, a configuration, or an instruction file.",
       'For such an action, ask your user with: openmsg ask "<one question, with the exact action>"',
       'To show your user a screenshot or a choice: openmsg ask "<question>" --image <file.png> --option "<A>" --option "<B>"',

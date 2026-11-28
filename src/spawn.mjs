@@ -11,7 +11,7 @@ import path from "node:path";
 import os from "node:os";
 import { execFileSync, spawn as spawnProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { claudeAgents, claudeConfigDirs } from "./registry.mjs";
+import { claudeAgents, claudeConfigDirs, codexAgents, opencodeAgents, agyAgents, agyDir } from "./registry.mjs";
 
 const HOME = os.homedir();
 
@@ -154,18 +154,154 @@ const INHERITED = [
   "OPENMSG_SELF",
 ];
 
+// The agents that openmsg can open. "gemini" is the Antigravity CLI, which
+// replaced Gemini CLI for a personal account.
+export const VENDORS = ["claude", "codex", "opencode", "agy"];
+
+export function vendorOf(name) {
+  const v = String(name ?? "claude").toLowerCase();
+  const real = v === "gemini" || v === "antigravity" ? "agy" : v;
+  if (!VENDORS.includes(real)) throw new Error(`openmsg opens ${VENDORS.join(", ")}, or gemini for agy. "${name}" is not one`);
+  return real;
+}
+
+// The file of the CSRF token of agy, from `openmsg agy`. With it, a send
+// wakes an idle agy session. Section 7.0 of the spec of 0.1.
+function agyTokenFile() {
+  return path.join(openmsgHome(), "agy.token");
+}
+
 // The command that tmux runs. tmux gets each word apart, and no shell reads
-// the prompt. `env` replaces itself with claude, so the process id that tmux
-// gives is the process id of the session.
-export function commandOf({ account, prompt = null, program = "claude" }) {
+// the prompt. `env` replaces itself with the program, so the process id that
+// tmux gives is the process id of the session, or of its parent.
+export function commandOf({ account, prompt = null, program = null, vendor = "claude", sessionId = null, dir = null }) {
   const unset = [...new Set([...INHERITED, ...Object.keys(process.env).filter((k) => k.startsWith("CLAUDE_CODE_"))])];
+  const head = ["env", ...unset.flatMap((k) => ["-u", k])];
+  if (vendor === "codex") return [...head, program ?? "codex", ...(prompt ? ["--", prompt] : [])];
+  if (vendor === "opencode") {
+    return [...head, program ?? "opencode", "--session", sessionId, ...(prompt ? ["--prompt", prompt] : []), dir ?? "."];
+  }
+  if (vendor === "agy") {
+    // The shell reads the token from its file, so the token is in no list of
+    // words that `ps` shows. The prompt is a word after it, and the shell
+    // does not read it.
+    const load = 'f=$1; shift; if [ -r "$f" ]; then ANTIGRAVITY_SERVER_CSRF_TOKEN="$(cat "$f")"; export ANTIGRAVITY_SERVER_CSRF_TOKEN; fi; exec "$@"';
+    return [...head, "sh", "-c", load, "sh", agyTokenFile(), program ?? "agy", ...(prompt ? ["-i", prompt] : [])];
+  }
   return [
-    "env",
-    ...unset.flatMap((k) => ["-u", k]),
+    ...head,
     ...(account.name === "default" ? [] : [`CLAUDE_CONFIG_DIR=${account.dir}`]),
-    program,
+    program ?? "claude",
     ...(prompt ? [prompt] : []),
   ];
+}
+
+// agy asks one time for each folder too. The answer is in its settings, as a
+// list of paths. macOS compares paths with no case, and agy writes some in
+// lowercase.
+export function agyTrusted(dir, file = path.join(agyDir(), "settings.json")) {
+  let list = [];
+  try {
+    list = JSON.parse(fs.readFileSync(file, "utf8")).trustedWorkspaces ?? [];
+  } catch {
+    return false;
+  }
+  const want = dir.toLowerCase().replace(/\/+$/, "");
+  return list.some((p) => {
+    const have = String(p).toLowerCase().replace(/\/+$/, "");
+    return want === have || want.startsWith(have + "/");
+  });
+}
+
+// Codex asks one time for a folder in a git repository that it does not know:
+// "Trust this folder?". A folder out of git gets no question. The answer is
+// in config.toml, as [projects."<path>"] with trust_level = "trusted", for
+// the folder or a folder above it.
+export function codexTrusted(dir, { home = process.env.CODEX_HOME ?? path.join(HOME, ".codex") } = {}) {
+  let inGit = false;
+  for (let at = dir; ; at = path.dirname(at)) {
+    if (fs.existsSync(path.join(at, ".git"))) {
+      inGit = true;
+      break;
+    }
+    if (path.dirname(at) === at) break;
+  }
+  if (!inGit) return true;
+  let text = "";
+  try {
+    text = fs.readFileSync(path.join(home, "config.toml"), "utf8");
+  } catch {
+    return false;
+  }
+  const trusted = new Set();
+  let current = null;
+  for (const line of text.split("\n")) {
+    const head = /^\s*\[projects\.(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\]\s*$/.exec(line);
+    if (head) {
+      current = head[1] !== undefined ? head[1].replace(/\\(.)/g, "$1") : head[2];
+      continue;
+    }
+    if (/^\s*\[/.test(line)) current = null;
+    else if (current && /^\s*trust_level\s*=\s*"trusted"/.test(line)) trusted.add(current.replace(/\/+$/, ""));
+  }
+  for (let at = dir; ; at = path.dirname(at)) {
+    if (trusted.has(at)) return true;
+    if (path.dirname(at) === at) return false;
+  }
+}
+
+// OpenCode 2 or later: the shared server, and --session that makes a session
+// with the id that openmsg gives. OpenCode 1 has neither.
+export function opencodeMajor(program = "opencode") {
+  try {
+    const out = execFileSync(program, ["--version"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 });
+    const m = /(\d+)\.\d+/.exec(out);
+    return m ? Number(m[1]) : null;
+  } catch {
+    return null;
+  }
+}
+
+// The process ids under one process, with that process.
+function family(pid) {
+  const out = new Set([pid]);
+  let rows = [];
+  try {
+    rows = execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" })
+      .split("\n")
+      .map((l) => l.trim().split(/\s+/).map(Number))
+      .filter((r) => r.length === 2);
+  } catch {
+    return out;
+  }
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const [child, parent] of rows) {
+      if (out.has(parent) && !out.has(child)) {
+        out.add(child);
+        grew = true;
+      }
+    }
+  }
+  return out;
+}
+
+// The record of discovery for the session that tmux started, or null. Codex
+// runs its session in a child process, and OpenCode in its shared server, so
+// OpenCode is found by the session id that openmsg gave it.
+export async function discover({ vendor = "claude", pid, sessionId = null }) {
+  if (vendor === "claude") return claudeAgents().find((a) => a.pid === pid) ?? null;
+  if (vendor === "opencode") return (await opencodeAgents()).find((a) => a.id === sessionId) ?? null;
+  const ids = family(pid);
+  const list = vendor === "codex" ? await codexAgents() : await agyAgents();
+  return list.find((a) => ids.has(a.pid)) ?? null;
+}
+
+// The address of a session. A name of OpenCode changes with its title, so
+// its address holds the session id.
+export function addressOf(agent) {
+  return agent.vendor === "opencode" ? `opencode:${agent.id}` : `${agent.vendor}:${agent.name}`;
 }
 
 function slug(dir) {
@@ -184,6 +320,8 @@ function screen(name) {
 }
 
 const TRUST_QUESTION = /trust this folder|Is this a project you created or one you trust/i;
+const AGY_TRUST_QUESTION = /Do you trust the contents of this project/i;
+const CODEX_TRUST_QUESTION = /Trust this folder\?/i;
 
 // The sessions that openmsg opened and that still run. A row of a session
 // that ended goes away here.
@@ -215,23 +353,47 @@ export function rowOfPid(pid) {
 //   program      the command. A test gives a program that is not Claude.
 //   role         "operator" for the session that a chat of the owner talks to.
 //                The limit and the idle rule do not count it.
+//   vendor       claude, codex, opencode, or agy.
 export async function open({
   dir,
   account: accountName = null,
   prompt = null,
   trustFolder = false,
   view = true,
-  program = "claude",
+  program = null,
   role = null,
+  vendor: vendorName = "claude",
   max = Number(process.env.OPENMSG_SPAWN_MAX ?? DEFAULT_MAX),
   waitMs = 30_000,
-  find = (pid) => claudeAgents().find((a) => a.pid === pid) ?? null,
+  find = null,
+  agyTrust = agyTrusted,
+  codexTrust = codexTrusted,
+  opencodeVersion = opencodeMajor,
 } = {}) {
   if (!dir) throw new Error("give the directory of the new session");
+  const vendor = vendorOf(vendorName);
   const where = path.resolve(dir.replace(/^~(?=$|\/)/, HOME));
   if (!fs.existsSync(where) || !fs.statSync(where).isDirectory()) throw new Error(`${where} is not a directory`);
   const real = fs.realpathSync(where);
-  const account = accountDir(accountName ?? accountFor(real));
+  if (vendor !== "claude" && accountName) throw new Error(`--account is for Claude Code. ${vendor} has one account`);
+  // A session of these vendors has no record before its first turn, so no
+  // message and no address reach it before that turn.
+  if (vendor !== "claude" && !(prompt && prompt.trim())) {
+    throw new Error(`a ${vendor} session appears to openmsg only after its first turn. Give its first task with --prompt`);
+  }
+  if (vendor === "opencode" && !program) {
+    const major = opencodeVersion();
+    if (major === null) throw new Error("opencode is not installed, or it gives no version");
+    if (major < 2) throw new Error(`openmsg opens OpenCode 2 or later, with its shared server. This OpenCode is version ${major}`);
+  }
+  try {
+    tmux(["-V"]);
+  } catch {
+    throw new Error("openmsg opens a session in tmux, and tmux is not installed. Install it, for example with: brew install tmux");
+  }
+  const account = vendor === "claude" ? accountDir(accountName ?? accountFor(real)) : { name: "default", dir: null };
+  const sessionId = vendor === "opencode" ? `ses_om${randomBytes(10).toString("hex")}` : null;
+  find ??= (pid) => discover({ vendor, pid, sessionId });
 
   // The operator is not one of the sessions of the work, so it takes no place.
   const now = running().filter((r) => r.role !== "operator");
@@ -241,10 +403,14 @@ export async function open({
         `Close one first: openmsg close <session>. These run: ${now.map((r) => r.address ?? r.tmux).join(", ")}`,
     );
   }
-  const trusted = folderTrusted(account, real);
+  // OpenCode asks no question for a folder.
+  const trusted =
+    vendor === "claude" ? folderTrusted(account, real) : vendor === "agy" ? agyTrust(real) : vendor === "codex" ? codexTrust(real) : true;
+  const who = vendor === "claude" ? `the account ${account.name}` : vendor;
+  const tool = vendor === "claude" ? "Claude Code" : vendor;
   if (!trusted && !trustFolder) {
     throw new Error(
-      `the account ${account.name} does not trust the folder ${real} yet, and Claude Code asks about it before the session starts. ` +
+      `${who} does not trust the folder ${real} yet, and ${tool} asks about it before the session starts. ` +
         "That answer is a permission of your user. Ask your user first. " +
         "After a yes, run the same command again with --trust-folder",
     );
@@ -255,10 +421,19 @@ export async function open({
     tmux([
       "new-session", "-d", "-s", name, "-x", "200", "-y", "50", "-c", real,
       "-P", "-F", "#{pane_pid}",
-      ...commandOf({ account, prompt, program }),
+      ...commandOf({ account, prompt, program, vendor, sessionId, dir: real }),
     ]),
   );
-  const row = { pid, dir: real, account: account.name, ...(role ? { role } : {}), startedAt: new Date().toISOString(), address: null, session: null };
+  const row = {
+    pid,
+    vendor,
+    dir: real,
+    account: account.name,
+    ...(role ? { role } : {}),
+    startedAt: new Date().toISOString(),
+    address: null,
+    session: sessionId,
+  };
   const data = read();
   data[name] = row;
   save(data);
@@ -269,19 +444,25 @@ export async function open({
   const until = Date.now() + waitMs;
   let agent = null;
   while (Date.now() < until) {
-    agent = find(pid);
+    agent = await find(pid);
     if (agent) break;
     if (!tmuxAlive(name)) break;
-    if (!answered && TRUST_QUESTION.test(screen(name))) {
+    if (!answered && vendor === "claude" && TRUST_QUESTION.test(screen(name))) {
       tmux(["send-keys", "-t", `=${name}:`, "Down"]);
       tmux(["send-keys", "-t", `=${name}:`, "Enter"]);
       answered = true;
     }
-    await sleep(300);
+    // In agy, the first choice is "Yes, I trust this folder". In Codex, it is
+    // "Trust and continue".
+    if (!answered && ((vendor === "agy" && AGY_TRUST_QUESTION.test(screen(name))) || (vendor === "codex" && CODEX_TRUST_QUESTION.test(screen(name))))) {
+      tmux(["send-keys", "-t", `=${name}:`, "Enter"]);
+      answered = true;
+    }
+    await sleep(vendor === "claude" ? 300 : 1000);
   }
 
   if (agent) {
-    row.address = `${agent.vendor}:${agent.name}`;
+    row.address = addressOf(agent);
     row.session = agent.id;
     const again = read();
     if (again[name]) {
@@ -297,11 +478,15 @@ export async function open({
 // the session runs in tmux, and it keeps running when the window closes.
 // macOS asks the owner one time to let openmsg control Terminal.app.
 export function showWindow(name) {
+  // Terminal.app is on macOS only. On another system, the owner attaches with
+  // the tmux command that spawn gives.
+  if (process.platform !== "darwin") return false;
   const socket = process.env.OPENMSG_TMUX_SOCKET;
   const attach = `exec tmux ${socket ? `-L ${socket} ` : ""}attach -t '=${name}'`;
   const script = `tell application "Terminal" to do script "${attach.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
   try {
     const child = spawnProcess("osascript", ["-e", script], { stdio: "ignore", detached: true });
+    child.on("error", () => {});
     child.unref();
     return true;
   } catch {
@@ -313,6 +498,7 @@ export function showWindow(name) {
 // closes only when its tty is one of `ttys` and no process runs in it, so a
 // window of the owner with other work stays.
 export function closeWindows(ttys) {
+  if (process.platform !== "darwin") return false;
   const list = ttys.map((t) => `"${t.replace(/[^/a-z0-9]/gi, "")}"`).join(", ");
   const script = [
     'tell application "Terminal"',
@@ -338,7 +524,22 @@ export async function close({ agent = null, tmuxName = null, waitMs = 5000 } = {
     ? rows.find((r) => r.tmux === tmuxName)
     : rows.find((r) => (agent?.pid && r.pid === agent.pid) || (agent?.id && r.session === agent.id));
   if (tmuxName && !row) throw new Error(`openmsg opened no session ${tmuxName}, or it ended`);
-  const pid = agent?.pid ?? row?.pid ?? null;
+  const vendor = row?.vendor ?? agent?.vendor ?? "claude";
+  // The process of OpenCode in discovery is its shared server, and other
+  // sessions use it. Only the process that tmux started stops.
+  if (vendor === "opencode" && !row) throw new Error("openmsg closes only an OpenCode session that it opened. The shared server holds the others");
+  // Codex runs the session in a child process, and that child does not stop
+  // with tmux. Discovery gives it.
+  let real = vendor === "opencode" ? null : (agent?.pid ?? null);
+  if (!real && row && (vendor === "codex" || vendor === "agy")) {
+    try {
+      real = (await discover({ vendor, pid: row.pid }))?.pid ?? null;
+    } catch {
+      real = null;
+    }
+  }
+  const pids = [...new Set([row?.pid, real].filter(Boolean))];
+  const pid = pids[0] ?? null;
   if (!pid && !row) throw new Error("that session has no process on this machine");
 
   // The terminals that show the session. Their windows close after it.
@@ -357,14 +558,21 @@ export async function close({ agent = null, tmuxName = null, waitMs = 5000 } = {
   }
   // tmux gives the process a hangup, and Claude Code takes a moment to stop.
   // A process that still runs after that gets a TERM.
+  const anyAlive = () => pids.some(pidAlive);
   const until = Date.now() + waitMs;
-  while (pid && pidAlive(pid) && Date.now() < until) await sleep(200);
-  if (pid && pidAlive(pid)) {
-    process.kill(pid, "SIGTERM");
+  while (anyAlive() && Date.now() < until) await sleep(200);
+  if (anyAlive()) {
+    for (const p of pids.filter(pidAlive)) {
+      try {
+        process.kill(p, "SIGTERM");
+      } catch {
+        // It stopped between the check and the signal.
+      }
+    }
     const later = Date.now() + waitMs;
-    while (pidAlive(pid) && Date.now() < later) await sleep(200);
+    while (anyAlive() && Date.now() < later) await sleep(200);
   }
-  const stopped = !(pid && pidAlive(pid));
+  const stopped = !anyAlive();
   if (views.length > 0) closeWindows(views);
   if (row && stopped) {
     const data = read();
@@ -373,6 +581,7 @@ export async function close({ agent = null, tmuxName = null, waitMs = 5000 } = {
   }
   return {
     stopped,
+    vendor,
     opened: Boolean(row),
     tmux: row?.tmux ?? null,
     dir: row?.dir ?? agent?.cwd ?? null,
@@ -383,12 +592,17 @@ export async function close({ agent = null, tmuxName = null, waitMs = 5000 } = {
 
 // The sessions that openmsg opened and that had no turn for `hours`. A
 // session that the owner opened never closes here.
-export function idle({ hours = DEFAULT_IDLE_HOURS, now = Date.now(), find = (pid) => claudeAgents().find((a) => a.pid === pid) ?? null } = {}) {
+export async function idle({ hours = DEFAULT_IDLE_HOURS, now = Date.now(), find = null } = {}) {
   const out = [];
   for (const row of running()) {
     // The operator waits for the owner, and a long wait is its work.
     if (row.role === "operator") continue;
-    const agent = find(row.pid);
+    let agent = null;
+    try {
+      agent = await (find ? find(row.pid, row) : discover({ vendor: row.vendor ?? "claude", pid: row.pid, sessionId: row.session }));
+    } catch {
+      agent = null;
+    }
     const last = agent ? Number(agent.updatedAt) || Date.parse(row.startedAt) : Date.parse(row.startedAt);
     if (now - last >= hours * 3_600_000) out.push({ row, agent });
   }
@@ -396,8 +610,12 @@ export function idle({ hours = DEFAULT_IDLE_HOURS, now = Date.now(), find = (pid
 }
 
 // The command that opens a closed session again, in its own account.
-export function resumeCommand({ dir, configDir = null, session }) {
+export function resumeCommand({ dir, configDir = null, session, vendor = "claude" }) {
   if (!session) return null;
+  const cd = `cd ${JSON.stringify(dir ?? ".")} && `;
+  if (vendor === "codex") return `${cd}codex resume ${session}`;
+  if (vendor === "opencode") return `${cd}opencode --session ${session}`;
+  if (vendor === "agy") return `${cd}agy --conversation ${session}`;
   const env = configDir && configDir !== path.join(HOME, ".claude") ? `CLAUDE_CONFIG_DIR=${configDir} ` : "";
   return `cd ${JSON.stringify(dir ?? ".")} && ${env}claude --resume ${session}`;
 }

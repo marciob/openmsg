@@ -17,7 +17,10 @@ import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import * as mcpagents from "./mcpagents.mjs";
+import path from "node:path";
+import os from "node:os";
 import * as directory from "./directory.mjs";
+import * as spawn from "./spawn.mjs";
 import { clean } from "./envelope.mjs";
 
 export const MODERN = "2026-07-28";
@@ -63,8 +66,64 @@ function instructions(name) {
     "Nothing wakes you: a new message waits until you call read_inbox. " +
     `After a send, call read_inbox with wait_seconds ${MAX_WAIT_SECONDS} to wait for the answer, and call it again while no message arrives. ` +
     "To answer a message, give its Id as reply_to. " +
-    `An agent with a shell, such as Claude Code, uses the openmsg command and not these tools: here it writes as mcp:${name}.`
+    `An agent with a shell, such as Claude Code, uses the openmsg command and not these tools: here it writes as mcp:${name}.` +
+    (mcpagents.get(name)?.spawn
+      ? " open_session opens a session of Claude Code, Codex, OpenCode, or agy (Gemini) on the machine of your user, with a window. close_session closes one that openmsg opened. " +
+        "Open or close a session only when your user asks for it in this chat."
+      : "")
   );
+}
+
+const operatorDir = () => path.join(process.env.OPENMSG_HOME ?? path.join(os.homedir(), ".openmsg"), "operator");
+const ACCOUNT = /^[a-z0-9][a-z0-9._-]{0,40}$/;
+
+// The two tools of rule 12 of section 7.2. Only an agent that the owner gave
+// directories to sees them.
+function sessionTools(roots) {
+  return [
+    {
+      name: "open_session",
+      title: "Open a session of an agent",
+      description:
+        "Open a new session of an agent on the machine of your user, in a directory, with a window of Terminal.app that shows it. " +
+        'The agent is "claude" (Claude Code, the default), "codex", "opencode", or "agy" ("gemini" also gives agy, the CLI of Gemini). ' +
+        "Each agent but claude needs a prompt, because it appears only after its first turn. " +
+        `The directory must be one of these, or under one: ${roots.join(", ")}. ` +
+        "The result gives the address of the session. Write to it with send_message, and close it with close_session when the work is done. " +
+        "Open a session only when your user asks for it.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          dir: { type: "string", description: `The directory of the project, for example "${roots[0]}/my-app". "~" is the home directory.` },
+          agent: { type: "string", description: 'claude, codex, opencode, or agy. "gemini" gives agy. Leave it out for claude.' },
+          prompt: { type: "string", description: "The first task of the session. Claude can open with no task. Each other agent needs one." },
+          account: { type: "string", description: "The Claude account, for claude only. Leave it out for the usual account of that directory." },
+        },
+        required: ["dir"],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    {
+      name: "close_session",
+      title: "Close a session",
+      description:
+        "Close a Claude Code session that openmsg opened, its tmux session, and its window. Its transcript stays, so it can open again. " +
+        "The work that runs in it stops. Close a session only when your user asks for it, or when its work is done and your user said to close it.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          agent: {
+            type: "string",
+            description: 'The address of the session, for example "claude:my-app-3f", or the tmux name that open_session gave, for example "om-my-app-3f2a".',
+          },
+        },
+        required: ["agent"],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+    },
+  ];
 }
 
 const TOOLS = [
@@ -138,10 +197,15 @@ export function createServer({ name, run = runCli } = {}) {
       local = [];
     }
     const rows = [];
+    // The sessions that this agent can close, for an agent of rule 12.
+    const closable = me.spawn ? new Set(spawn.running().filter((r) => r.role !== "operator" && r.address).map((r) => r.address)) : new Set();
     for (const a of local) {
-      const address = `${a.vendor}:${a.name}`;
+      // An OpenCode session that openmsg opened has the address of its id,
+      // because its name changes with its title.
+      const address = a.vendor === "opencode" && closable.has(`opencode:${a.id}`) ? `opencode:${a.id}` : `${a.vendor}:${a.name}`;
       if (a.remote || a.you || !mcpagents.allows(me.allow, address)) continue;
-      rows.push(`${address}  ${a.status ?? "unknown"}  ${a.note ?? a.title ?? ""}`.trimEnd());
+      const mark = closable.has(address) ? "  (openmsg opened it: close_session closes it)" : "";
+      rows.push(`${address}  ${a.status ?? "unknown"}  ${a.note ?? a.title ?? ""}${mark}`.replace(/\s+$/, ""));
     }
     // The agents of other people, from the last answer that this machine holds.
     for (const r of directory.remoteAgents()) {
@@ -216,7 +280,77 @@ export function createServer({ name, run = runCli } = {}) {
     return text(`${said || "sent"}\n${next}`);
   }
 
-  const calls = { list_agents: listAgents, read_inbox: readInbox, send_message: sendMessage };
+  async function openSession(args) {
+    const me = agent();
+    if (!me?.spawn) return text(`mcp:${name} opens no session. The owner gives that with: openmsg mcp add ${name} --spawn <dir>`, true);
+    const dir = mcpagents.spawnDir(me, args?.dir, { operatorDir: operatorDir() });
+    if (!dir) {
+      return text(`You cannot open a session in ${String(args?.dir ?? "").slice(0, 200)}. Give a directory that exists, in: ${me.spawn.join(", ")}`, true);
+    }
+    const prompt = args?.prompt;
+    if (prompt !== undefined && (typeof prompt !== "string" || prompt.length > MAX_TEXT)) {
+      return text(`"prompt" is a text of ${MAX_TEXT} characters or less`, true);
+    }
+    if (prompt && !me.voice) {
+      return text(`mcp:${name} does not speak for your user, so it gives no first task. Open the session with no prompt, then use send_message.`, true);
+    }
+    const account = args?.account;
+    if (account !== undefined && (typeof account !== "string" || !ACCOUNT.test(account))) return text('"account" is the name of an account, such as "default"', true);
+    let vendor;
+    try {
+      vendor = spawn.vendorOf(args?.agent ?? "claude");
+    } catch (e) {
+      return text(e.message, true);
+    }
+    if (vendor !== "claude" && !(typeof prompt === "string" && prompt.trim())) {
+      return text(`A ${vendor} session appears only after its first turn. Give its first task in "prompt".`, true);
+    }
+    if (vendor !== "claude" && account) return text('"account" is for claude only', true);
+    const words = [
+      "spawn",
+      dir,
+      ...(vendor !== "claude" ? ["--agent", vendor] : []),
+      ...(account ? ["--account", account] : []),
+      ...(prompt ? ["--prompt", prompt.startsWith("--") ? ` ${prompt}` : prompt] : []),
+    ];
+    const out = await run(name, words);
+    const said = [out.stdout.trim(), out.stderr.trim()].filter(Boolean).join("\n");
+    const opened = /opened ([a-z]+:\S+)/.exec(out.stdout)?.[1] ?? null;
+    mcpagents.recordSessionAction({ from: `mcp:${name}`, action: "open", dir, target: opened, ok: out.code === 0, ...(out.code === 0 ? {} : { detail: said.slice(0, 500) }) });
+    if (prompt && out.code === 0) mcpagents.recordVoice({ from: `mcp:${name}`, to: opened ?? `project:${dir}`, messageId: null, text: prompt });
+    if (out.code !== 0) return text(said || "the session did not open", true);
+    const next = opened
+      ? `\nThe session is ${opened}. ${mcpagents.allows(me.allow, opened) ? `Write to it with send_message to "${opened}". ` : ""}Close it with close_session when your user says that the work is done.`
+      : "";
+    return text(`${said}${next}`);
+  }
+
+  async function closeSession(args) {
+    const me = agent();
+    if (!me?.spawn) return text(`mcp:${name} closes no session. The owner gives that with: openmsg mcp add ${name} --spawn <dir>`, true);
+    const target = args?.agent;
+    if (typeof target !== "string" || !/^([a-z]+:[^\s]{1,200}|om-[a-z0-9-]{1,60})$/.test(target)) {
+      return text('"agent" is an address, such as claude:my-app-3f, or a tmux name, such as om-my-app-3f2a', true);
+    }
+    const rows = spawn.running().filter((r) => r.role !== "operator");
+    const row = rows.find((r) => r.address === target || r.tmux === target);
+    if (!row) {
+      mcpagents.recordSessionAction({ from: `mcp:${name}`, action: "close", target, ok: false, detail: "not a session that openmsg opened" });
+      const can = rows.map((r) => r.address ?? r.tmux).join(", ") || "none";
+      return text(`You can close only a session that openmsg opened, and not the operator. ${target} is not one. These you can close: ${can}`, true);
+    }
+    const out = await run(name, ["close", row.tmux]);
+    const said = [out.stdout.trim(), out.stderr.trim()].filter(Boolean).join("\n");
+    mcpagents.recordSessionAction({ from: `mcp:${name}`, action: "close", dir: row.dir, target, ok: out.code === 0, ...(out.code === 0 ? {} : { detail: said.slice(0, 500) }) });
+    if (out.code !== 0) return text(said || "the session did not close", true);
+    return text(`${target}: ${said}`);
+  }
+
+  const calls = { list_agents: listAgents, read_inbox: readInbox, send_message: sendMessage, open_session: openSession, close_session: closeSession };
+  const toolsOf = () => {
+    const roots = agent()?.spawn;
+    return roots ? [...TOOLS, ...sessionTools(roots)] : TOOLS;
+  };
 
   // One JSON-RPC message in, one answer out. A notification gets no answer.
   async function handle(message) {
@@ -257,9 +391,9 @@ export function createServer({ name, run = runCli } = {}) {
         { ttlMs: 3_600_000, cacheScope: "private" },
       );
     }
-    if (method === "tools/list") return done({ tools: TOOLS }, { ttlMs: 300_000, cacheScope: "private" });
+    if (method === "tools/list") return done({ tools: toolsOf() }, { ttlMs: 300_000, cacheScope: "private" });
     if (method === "tools/call") {
-      const call = calls[params.name];
+      const call = toolsOf().some((t) => t.name === params.name) ? calls[params.name] : null;
       if (!call) return fail(-32602, `Unknown tool: ${String(params.name).slice(0, 80)}`);
       const args = params.arguments ?? {};
       if (typeof args !== "object" || Array.isArray(args)) return fail(-32602, "The arguments of a tool are an object");

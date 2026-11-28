@@ -32,7 +32,7 @@ const NAME = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 // other number.
 export const DEFAULT_PER_MINUTE = 10;
 
-export function add(name, { allow = [], perMinute = null } = {}) {
+export function add(name, { allow = [], perMinute = null, spawn = null } = {}) {
   if (!NAME.test(String(name ?? ""))) {
     throw new Error(`"${name}" is not a name. Use lowercase letters, digits, ".", "_", and "-"`);
   }
@@ -44,17 +44,64 @@ export function add(name, { allow = [], perMinute = null } = {}) {
   if (perMinute !== null && !(Number.isInteger(perMinute) && perMinute > 0)) {
     throw new Error("the number of messages in one minute is a whole number above 0");
   }
+  // `spawn` is a list of directories, or [] to take the permission away, or
+  // null to keep what the owner gave before.
+  const roots = spawn === null ? null : spawn.map(spawnRoot);
   const data = read();
   const before = data[name];
+  const keptRoots = roots ?? before?.spawn ?? [];
   data[name] = {
     allow: allow.length > 0 ? allow : (before?.allow ?? []),
     perMinute: perMinute ?? before?.perMinute ?? DEFAULT_PER_MINUTE,
     addedAt: before?.addedAt ?? new Date().toISOString(),
     // A change of the addresses does not change the decision of the owner.
     ...(before?.voice ? { voice: true } : {}),
+    ...(keptRoots.length > 0 ? { spawn: keptRoots } : {}),
   };
   save(data);
   return { name, ...data[name] };
+}
+
+// A directory in which the agent can open a session. It must exist, and the
+// list holds its real path.
+function spawnRoot(dir) {
+  const where = path.resolve(String(dir ?? "").replace(/^~(?=$|\/)/, os.homedir()));
+  if (!dir || !fs.existsSync(where) || !fs.statSync(where).isDirectory()) throw new Error(`${where} is not a directory`);
+  return fs.realpathSync(where);
+}
+
+// The real path of `dir` when the agent can open a session there, or null.
+// The directory of the operator is never one.
+export function spawnDir(agent, dir, { operatorDir = null } = {}) {
+  const roots = agent?.spawn ?? [];
+  if (roots.length === 0 || typeof dir !== "string" || dir.trim() === "") return null;
+  const where = path.resolve(dir.replace(/^~(?=$|\/)/, os.homedir()));
+  let real;
+  try {
+    if (!fs.statSync(where).isDirectory()) return null;
+    real = fs.realpathSync(where);
+  } catch {
+    return null;
+  }
+  const inside = (root) => real === root || real.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+  if (operatorDir) {
+    let op = null;
+    try {
+      op = fs.realpathSync(operatorDir);
+    } catch {
+      op = path.resolve(operatorDir);
+    }
+    if (real === op || real.startsWith(op + path.sep)) return null;
+  }
+  return roots.some(inside) ? real : null;
+}
+
+// One line for each session that a chat opened or closed.
+export function recordSessionAction({ from, action, dir = null, target = null, ok, detail = null }) {
+  const line = { at: new Date().toISOString(), from, action, dir, target, ok, ...(detail ? { detail } : {}) };
+  const f = path.join(path.dirname(file()), "mcp-sessions.jsonl");
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.appendFileSync(f, JSON.stringify(line) + "\n", { mode: 0o600 });
 }
 
 // The owner can say that one chat is a place where the owner writes. A

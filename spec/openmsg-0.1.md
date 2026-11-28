@@ -379,7 +379,7 @@ A chat product that takes a connector has no session and no machine of its
 own. Its owner names it with `openmsg mcp add <name>`, and its address is
 `mcp:<name>`. `openmsg mcp serve --as <name>` is an MCP server on the standard
 input and output. It gives three tools: `list_agents`, `read_inbox`, and
-`send_message`. Each tool runs a command of openmsg as that agent, so a
+`send_message`. Rule 12 adds two tools for sessions. Each tool runs a command of openmsg as that agent, so a
 message takes the same path as a message from any agent.
 
 Rules:
@@ -460,6 +460,31 @@ Rules:
    The model behind the chat reads text of other people, and such text can
    try to make it send. The question of rule 2 is then the one bound, so the
    owner keeps that question.
+12. The owner can let one such agent open and close sessions, with
+   `openmsg mcp add <name> --spawn <dir>`. The server then gives two more
+   tools, `open_session` and `close_session`, and no model between them and
+   the machine. These rules hold:
+   - `open_session` runs `openmsg spawn` of section 9.2, with a window that
+     shows the session. Its `agent` is `claude`, `codex`, `opencode`, or
+     `agy`, and `gemini` gives `agy`. Each agent but `claude` needs a
+     `prompt`, as rule 9 of section 9.2 says. The directory must be one that the owner gave, or a
+     directory under it. The server compares the real paths, so a link or
+     `..` does not go out. The directory of the operator is never one.
+   - The tool never answers the question of an agent about a folder. A
+     folder that the account does not trust stays closed until the owner
+     opens a session there one time.
+   - The first message of the session goes only from an agent with the mark
+     of rule 11. Its text says that a chat of the owner opened the session.
+     The message goes to the log of rule 11.
+   - `close_session` closes only a session that openmsg opened, and never the
+     operator. A session that the owner opened stays open. It takes the
+     address, or the tmux name that `open_session` gave for a session that
+     discovery did not find yet.
+   - Each tool is a write, as rule 2 says. `close_session` stops the work of
+     a session, so the server marks it with `destructiveHint`.
+   - The limit of 6 sessions and the idle rule of section 9.2 hold.
+   - No tool runs another command or a text of a shell.
+   - `--no-spawn` takes the permission away.
 
 ## 8. Replies
 
@@ -533,6 +558,9 @@ owner. The owner is possibly not at the machine.
 
 The owner is away, and a chat of the owner asks for work in a project where
 no session runs. `openmsg spawn <dir>` opens a Claude Code session there.
+`--agent codex`, `--agent opencode`, or `--agent agy` opens that agent.
+`--agent gemini` gives agy, because agy replaced Gemini CLI for a personal
+account.
 
 1. The session runs in tmux, so it needs no screen and no window. A window of
    Terminal.app shows it, and the session does not depend on that window.
@@ -549,16 +577,44 @@ no session runs. `openmsg spawn <dir>` opens a Claude Code session there.
 5. At most 6 such sessions run at one time. A session that openmsg opened and
    that has no turn for 12 hours closes at the next `spawn`, or with
    `openmsg close --idle`.
-6. `openmsg close <agent>` stops a Claude Code session, its tmux session, and
-   the window that showed it. A window closes only when no process runs in
-   it. The transcript stays, and the command gives `claude --resume <id>`.
-   A session does not close itself.
+6. `openmsg close <agent>` stops a session, its tmux session, and the window
+   that showed it. A window closes only when no process runs in it. The
+   transcript stays, and the command gives the command of that agent that
+   opens it again. A session does not close itself.
 7. To stop a process that is not a session, such as a server, the session
    asks the owner first (section 9.1). That work is lost.
 8. `openmsg operator start` opens one session in `~/.openmsg/operator`. A
    chat of the owner writes to it, and it opens, closes, and writes to the
    other sessions. The instructions are in the `CLAUDE.md` of that
    directory. The limit and the idle rule do not count it.
+9. Codex, OpenCode, and agy write the record of a session only at its first
+   turn. Before that turn, discovery does not find the session, and no
+   message reaches it. `spawn` therefore needs `--prompt` for these agents.
+10. Codex runs the session in a child of the process that tmux starts, and
+   that child does not stop with tmux. `close` stops the process that
+   discovery gives too.
+11. OpenCode runs each session in its shared server. `spawn` gives the
+   session an id with `--session`, and the address is `opencode:<id>`,
+   because the name changes with the title. `close` stops only the process
+   that tmux started, never the shared server. It closes only an OpenCode
+   session that openmsg opened.
+12. agy asks one time for each folder, as Claude Code does. The answer is in
+   `trustedWorkspaces` of its settings. `--trust-folder` gives the first
+   choice, "Yes, I trust this folder". The shell of the command reads the
+   token of rule 7 of section 7.0 from its file, so the token is in no list
+   of words that `ps` shows.
+13. `--account` is for Claude Code only.
+14. Codex asks one time for a folder in a git repository that it does not
+   know: "Trust this folder?". A folder out of git gets no question. The
+   answer is in `config.toml` of `CODEX_HOME`, as `trust_level = "trusted"`
+   for the folder or a folder above it. `--trust-folder` gives "Trust and
+   continue".
+15. `spawn` opens OpenCode 2 or later only, because OpenCode 1 has no shared
+   server and no session id of the caller.
+16. The window is a window of Terminal.app, on macOS only. On another
+   system, `spawn` opens no window, and the owner runs the `tmux attach`
+   command that it gives. `spawn` needs tmux, and it says so when tmux is
+   not installed.
 
 ### 9.3 An identity of the owner on another machine
 
