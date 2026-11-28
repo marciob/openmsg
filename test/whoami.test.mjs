@@ -84,3 +84,25 @@ test("a /whoami command that the user wrote stays", () => {
   uninstallHooks();
   assert.equal(fs.readFileSync(WHOAMI_FILE, "utf8"), "my own command\n");
 });
+
+// Codex: https://learn.chatgpt.com/docs/hooks
+test("a new Codex session shows its address as a systemMessage, with the name that discovery gives", async () => {
+  const { codexName } = await import("../src/registry.mjs");
+  const id = "019a4c2e-7d1b-7c30-9e0f-5b2a8c41d9f3";
+  const start = JSON.stringify({ session_id: id, hook_event_name: "SessionStart", source: "startup", cwd: "/work/api" });
+  assert.deepEqual(await withStdin(start, () => runHook("codex")), { systemMessage: "openmsg: codex:api-d9f3" });
+  assert.equal(codexName("/work/api", id), "api-d9f3");
+  const stop = JSON.stringify({ session_id: id, hook_event_name: "Stop", cwd: "/work/api" });
+  assert.deepEqual(await withStdin(stop, () => runHook("codex")), {}, "only SessionStart gives the address");
+});
+
+test("install adds one Codex group at the end, so the trust of each hook of the user stays", async () => {
+  const { codexConfig } = await import("../src/hookinstall.mjs");
+  const theirs = { hooks: [{ type: "command", command: "agenttab hook idle codex", timeout: 5 }] };
+  const twice = codexConfig(codexConfig({ hooks: { SessionStart: [theirs], Stop: [theirs] } }, "openmsg"), "openmsg");
+  assert.equal(twice.hooks.SessionStart.length, 2);
+  assert.deepEqual(twice.hooks.SessionStart[0], theirs, "the group of the user keeps place 0");
+  assert.equal(twice.hooks.SessionStart[1].hooks[0].command, "openmsg hook codex");
+  assert.deepEqual(twice.hooks.Stop, [theirs]);
+  assert.deepEqual(withoutOurs(twice.hooks.SessionStart, "codex"), [theirs]);
+});

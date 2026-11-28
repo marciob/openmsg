@@ -6,6 +6,9 @@
 //
 // Claude Code gets a SessionStart hook. It gives the project messages of the
 // working directory to a new session.
+//
+// Codex gets a SessionStart hook. It shows the address of a new session to the
+// user.
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -18,6 +21,7 @@ export const HOOK_TARGETS = [
   { vendor: "cursor", file: path.join(HOME, ".cursor", "hooks.json") },
   { vendor: "gemini", file: path.join(HOME, ".gemini", "settings.json") },
   { vendor: "agy", file: path.join(HOME, ".gemini", "config", "hooks.json") },
+  { vendor: "codex", file: path.join(HOME, ".codex", "hooks.json") },
 ];
 
 // Versions of openmsg before 0.8 wrote the Gemini hooks to this file, in a
@@ -104,6 +108,23 @@ export function claudeConfig(config, command) {
   return next;
 }
 
+// Codex: https://learn.chatgpt.com/docs/hooks
+// The shape of Claude Code: a matcher, then a list of commands. Codex runs a
+// hook only after the user trusts it with /hooks, and it keeps that trust for
+// each place in the file. openmsg adds its group at the end, so the place and
+// the trust of each hook of the user stay the same.
+export function codexConfig(config, command) {
+  const next = config ?? {};
+  next.hooks = next.hooks ?? {};
+  const start = withoutOurs(next.hooks.SessionStart ?? [], "codex");
+  start.push({
+    matcher: "startup|resume|clear",
+    hooks: [{ type: "command", command: `${command} hook codex`, timeout: 10 }],
+  });
+  next.hooks.SessionStart = start;
+  return next;
+}
+
 // The /whoami command of Claude Code. The hook answers first. When the hook
 // finds no record of the session, the command runs `openmsg whoami`. A file
 // that the user wrote stays: openmsg writes and removes only a file with its
@@ -186,7 +207,7 @@ export function installHooks(command) {
       out.push({ vendor, file, action: "skipped (not valid JSON)" });
       continue;
     }
-    const configOf = { claude: claudeConfig, cursor: cursorConfig, gemini: geminiConfig, agy: agyConfig }[vendor];
+    const configOf = { claude: claudeConfig, cursor: cursorConfig, gemini: geminiConfig, agy: agyConfig, codex: codexConfig }[vendor];
     const after = configOf(before, command);
     fs.writeFileSync(file, JSON.stringify(after, null, 2) + "\n");
     out.push({ vendor, file, action: before ? "updated" : "created" });
@@ -213,7 +234,7 @@ export function uninstallHooks() {
     let touched = false;
     for (const [event, list] of Object.entries(config.hooks)) {
       if (!Array.isArray(list)) continue;
-      const nested = vendor === "claude" || vendor === "gemini";
+      const nested = vendor === "claude" || vendor === "gemini" || vendor === "codex";
       const kept = nested
         ? withoutOurs(list, vendor)
         : list.filter((h) => !String(h.command ?? "").includes(MARK));

@@ -126,9 +126,16 @@ test("SessionStart gives a waiting message as a system step, not as a prompt of 
   const [live] = await registry.agyAgents();
   mailbox.put(live, createMessage({ from: { vendor: "claude", id: "c1", name: "web-1" }, to: live, text: "MARKER-AGY-START" }), "queued");
   const out = await hook("SessionStart", { conversationId: LIVE, workspacePaths: [live.cwd] });
-  assert.equal(out.injectSteps.length, 1);
-  assert.match(out.injectSteps[0].systemMessage.systemMessage, /MARKER-AGY-START/);
-  assert.equal(out.injectSteps[0].userMessage, undefined);
+  assert.equal(out.injectSteps.length, 2);
+  assert.deepEqual(out.injectSteps[0], { errorMessage: { userMessage: `openmsg: agy:${live.name}` } });
+  assert.match(out.injectSteps[1].systemMessage.systemMessage, /MARKER-AGY-START/);
+  assert.equal(out.injectSteps[1].userMessage, undefined);
+});
+
+test("SessionStart with no message shows only the address, which the model does not read", async () => {
+  const [live] = await registry.agyAgents();
+  const out = await hook("SessionStart", { conversationId: LIVE, workspacePaths: [live.cwd] });
+  assert.deepEqual(out, { injectSteps: [{ errorMessage: { userMessage: `openmsg: agy:${live.name}` } }] });
 });
 
 test("a hook with no message gives an empty answer", async () => {

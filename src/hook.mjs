@@ -9,15 +9,18 @@
 //    Claude session takes every other message through its socket.
 // 4. In Claude Code, it answers the prompt "/whoami" with the address of the
 //    session, before the model.
+// 5. At the start of a session of Claude Code, Codex, or agy, it shows the
+//    address of the session to the user. The model does not read it.
 //
 // Sources:
 // - Claude Code: https://code.claude.com/docs/en/hooks
 // - Cursor: https://cursor.com/docs/hooks
 // - Gemini: https://geminicli.com/docs/hooks/reference/
 // - Antigravity CLI: https://antigravity.google/docs/hooks/
+// - Codex: https://learn.chatgpt.com/docs/hooks
 import path from "node:path";
 import { register } from "./selfregistry.mjs";
-import { claudeAgents, claudeSessionName, agyAgents, agyName } from "./registry.mjs";
+import { claudeAgents, claudeSessionName, agyAgents, agyName, codexName } from "./registry.mjs";
 import * as mailbox from "./mailbox.mjs";
 import * as projectbox from "./projectbox.mjs";
 import { render, MAX_HOPS } from "./envelope.mjs";
@@ -150,6 +153,14 @@ export async function runHook(vendor, eventArg = null) {
     };
   }
 
+  if (vendor === "codex") {
+    // Codex shows the systemMessage of a hook to the user as a warning, and
+    // the model does not read it. A live Codex session takes each message
+    // through the shared daemon, so this hook gives only the address.
+    if (info.event !== "SessionStart" || info.id === "unknown") return {};
+    return { systemMessage: `openmsg: codex:${codexName(info.cwd, info.id)}` };
+  }
+
   // An input with no session names nobody, so the hook registers nothing.
   if (info.id === "unknown") return {};
   // The name of an agy session comes from discovery, so the hook reads the
@@ -161,13 +172,17 @@ export async function runHook(vendor, eventArg = null) {
   }
   register(agent);
 
+  // An errorMessage step shows its text to the user, and agy does not send it
+  // to the model. It is the one step of agy that does this.
+  const banner = vendor === "agy" && info.event === "SessionStart" ? [{ errorMessage: { userMessage: `openmsg: agy:${agent.name}` } }] : [];
+
   const waiting = mailbox.list(agent, { unreadOnly: true }).filter(within);
   const taken = projectbox
     .take(info.cwd)
     .map((t) => t.message)
     .filter(within)
     .filter((m) => !fromAnotherPerson(m) || takeRemote(m, info.id));
-  if (waiting.length === 0 && taken.length === 0) return {};
+  if (waiting.length === 0 && taken.length === 0) return banner.length > 0 ? { injectSteps: banner } : {};
 
   // A project message goes into the mailbox of this session, so a reply finds
   // it there.
@@ -184,7 +199,7 @@ export async function runHook(vendor, eventArg = null) {
     // Stop with "continue" keeps the turn going, and the reason goes in as a
     // system message. SessionStart adds a system step. Neither one is a prompt
     // of the user. Section 7.0 of the spec of 0.1.
-    if (info.event === "SessionStart") return { injectSteps: [{ systemMessage: { systemMessage: text } }] };
+    if (info.event === "SessionStart") return { injectSteps: [...banner, { systemMessage: { systemMessage: text } }] };
     return { decision: "continue", reason: text };
   }
   if (vendor === "gemini") {

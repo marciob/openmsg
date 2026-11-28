@@ -363,6 +363,12 @@ async function opencodeLegacyAgents({ maxAgeMs, skipPid = null }) {
 // Codex keeps the record of a live session in a rollout file, and the process
 // that runs the session holds that file open. openmsg lists the open rollout
 // files of every Codex process, and reads the thread id from each one.
+// The name of a Codex session: the directory, then the last four characters
+// of the thread id. Discovery and the SessionStart hook give the same name.
+export function codexName(cwd, id) {
+  return cwd ? `${path.basename(cwd)}-${String(id).slice(-4)}` : String(id).slice(-8);
+}
+
 export async function codexAgents() {
   let index = null;
   const titles = () => (index ??= codexTitles());
@@ -391,7 +397,7 @@ export async function codexAgents() {
       found.set(id, {
         vendor: "codex",
         id,
-        name: cwd ? `${path.basename(cwd)}-${id.slice(-4)}` : id.slice(-8),
+        name: codexName(cwd, id),
         pid: Number(pid),
         cwd,
         status: "unknown",
@@ -438,7 +444,7 @@ export function codexAgentsFromFiles({ maxAgeMs = 12 * 3600 * 1000 } = {}) {
         out.push({
           vendor: "codex",
           id,
-          name: cwd ? `${path.basename(cwd)}-${id.slice(-4)}` : id.slice(-8),
+          name: codexName(cwd, id),
           pid: null,
           cwd,
           status: "unknown",
