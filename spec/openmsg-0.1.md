@@ -199,7 +199,7 @@ each session that runs now:
 | `name` | The address name. See section 3. |
 | `pid` | The process that runs the session, or `null`. |
 | `cwd` | The working directory of the session, or `null`. |
-| `status` | One of `idle`, `busy`, `unknown`. |
+| `status` | One of `idle`, `busy`, `waiting`, `unknown`. Claude Code also gives `shell`. Section 6.1 gives the meaning. |
 | `transport` | The data that the adapter needs for delivery. |
 
 An adapter can also give these fields. Each one helps a person or an agent
@@ -241,6 +241,52 @@ about the work of now. The `list` command does not show a background session.
 An adapter must not report a session that stopped. An adapter must work when
 the command runs in a sandbox. If a tool such as `lsof` is not available, the
 adapter must use the files of the vendor instead.
+
+### 6.1 The state of a session
+
+A message to a busy Claude Code session waits in the queue of Claude Code.
+The model reads the queue only between two tool calls. A tool call can run
+for minutes, so a question such as "what do you do now?" waits for minutes
+too. The answer then costs a turn of the agent. On 2026-11-28, two such
+questions from a chat waited 28 and 119 seconds before the model read them.
+
+`openmsg status <agent>` answers such a question without the model. The tool
+`session_status` of section 7.2 runs the same command.
+
+Rules:
+
+1. The command reads files on this machine. It writes to no socket, to no
+   queue, and to no mailbox. The session does not see the question, and the
+   question costs no turn.
+2. The answer holds three parts. Each fact in it gives its age.
+   - The live state comes from the session record of the vendor. Claude Code
+     writes that record at each change: `busy`, `idle`, `waiting` with the
+     name of the dialog in `waitingFor`, or `shell`. The record is current
+     while the process of the session runs.
+   - The progress comes from the transcript: the tool call of now and its
+     age, the last text of the agent to its user, the task list, and the time
+     of the last step. The agent writes this progress, and it can be old. A
+     reader must not take it as the state of now.
+   - The decisions that wait for the user: a dialog of the record, a call of
+     `AskUserQuestion` that has no result, and a question of `openmsg ask`
+     from that session that has no answer. Each one shows when the agent
+     cannot answer, because the agent is not a part of the read.
+3. The answer also gives the messages that wait in the queue of the session,
+   with the sender, the id, and the age of each one.
+4. The answer never gives the command or the input of a tool call, because
+   an input can hold a secret. It gives the description that the agent wrote
+   for the call, the name of a file, or the name of a host.
+5. The command reads the end of the transcript alone, as section 6 says, and
+   it does not run the full discovery for a Claude Code address. The
+   measured time of one answer is about 0.1 seconds, with the start of the
+   process.
+6. For an agent of another vendor, the answer gives the state of discovery
+   and the note of the agent, and it says that the detail is not available.
+7. The command reads the sessions of this machine alone. A session of
+   another person gives no state.
+8. The description of `send_message` tells the model to call
+   `session_status`, not to send, for a question about the state or the
+   progress of an agent.
 
 ## 7. Delivery
 
@@ -378,8 +424,8 @@ Rules:
 A chat product that takes a connector has no session and no machine of its
 own. Its owner names it with `openmsg mcp add <name>`, and its address is
 `mcp:<name>`. `openmsg mcp serve --as <name>` is an MCP server on the standard
-input and output. It gives three tools: `list_agents`, `read_inbox`, and
-`send_message`. Rule 12 adds two tools for sessions. Each tool runs a command of openmsg as that agent, so a
+input and output. It gives four tools: `list_agents`, `read_inbox`,
+`send_message`, and `session_status`. Rule 12 adds two tools for sessions. Each tool runs a command of openmsg as that agent, so a
 message takes the same path as a message from any agent.
 
 Rules:
@@ -403,7 +449,9 @@ Rules:
    send to another address fails, and no command runs.
 4. `list_agents` gives only the addresses that the agent can write to. The
    title of a session says what its owner works on, and it does not go to a
-   product that has no use for it.
+   product that has no use for it. `session_status` reads only those
+   addresses too, and it is a read, with `readOnlyHint`. Section 6.1 holds
+   its rules.
 5. The agent sends a bounded number of messages in one minute. The default is
    10.
 6. The text of a message goes to the command line as one word, and no shell
@@ -451,7 +499,8 @@ Rules:
      instruction file. For such an action, the receiver asks its owner.
    - The mark is for a message on the machine of the owner alone. A message
      from another person never carries it. Section 9.3 gives one exception:
-     an identity on another machine that belongs to the owner.
+     an identity on another machine that belongs to the owner. Section 9.4
+     uses that exception for a station that runs these servers.
    - No tool of the server sets the mark. Only a command of the owner does.
    - Each message with the mark goes to a log that the owner reads, with its
      time, its sender, its receiver, and its text.
@@ -633,6 +682,58 @@ message approves nothing.
 5. A person who controls that identity works on the machine in the name of
    the owner. The owner gives the mark only to an identity that the owner
    holds. `openmsg untrust <owner>` takes it away.
+
+### 9.4 A chat of the owner while the machine of the owner is off
+
+The servers of section 7.2 run on the machine of the owner. When that machine
+is off, a chat product finds no server, and its message never starts. The
+relay of the spec of 0.2 can keep a message for a machine that is offline,
+but only a message that a gateway gave it. A station closes that gap.
+
+A station is a machine that runs at all times, such as the server of the
+relay. It holds an identity of section 9.3, with its own keys, and its own
+gateway on the relay. The servers of section 7.2 run on the station, and not
+on the machine of the owner.
+
+1. The owner makes the identity of the station on the station, and the owner
+   accepts it on each machine of the owner, as for the bot of section 9.3. The
+   owner marks it with `openmsg trust <station>`. A message from the station
+   then carries the mark of rule 11 of section 7.2, with the limits of that
+   rule.
+2. Only an agent with the mark of rule 11 of section 7.2 on the station sends
+   with the voice of the owner. The gateway of the station writes the field
+   `voice` into each envelope that it signs: `true` for an agent with the mark,
+   `false` for any other agent. A receiver gives the mark of section 9.3 only
+   to a message whose `voice` is not `false`. An agent without the mark can
+   therefore run on the station, and it gets no authority from the trust of
+   rule 1. Section 7 of the spec of 0.2 holds the field.
+3. An address of rule 3 of section 7.2 can name another owner, as
+   `claude:*@<owner>` or `project:operator@<owner>`. A star matches the name
+   of an agent and nothing else. It never matches the owner.
+4. `list_agents` gives the addresses that the agent can write to, with the
+   last routing data that the station holds, and the age of that data. When
+   the gateway of the owner does not answer, the tool says so, and it says
+   that a message will wait.
+5. `send_message` gives the message to the relay. When the machine of the
+   owner is offline, the relay keeps the message, and the tool says that the
+   message waits until that machine is on again. The model tells this to its
+   user, and it does not say that a session read the message.
+6. A message from the station that waits takes a deadline of 15 days, the
+   time that the relay keeps a message. The rule of 24 hours of section 7 of
+   the spec of 0.2 does not apply to it. The session that reads it sees the
+   time that it was sent. When that time is more than 24 hours ago, the text
+   says so, and the session asks its owner before work that the owner can
+   no longer want.
+7. A message for a session that ended goes to the directory of that session,
+   with the rules of section 11.2. A message for `project:operator@<owner>`
+   waits for the operator session, which starts at login, as section 9.2 says.
+8. An answer from a session of the owner goes back through the relay to the
+   mailbox of the agent on the station. The agent reads it with `read_inbox`.
+9. The station holds the token files and the OAuth store of section 7.2. They
+   do not stay on the machine of the owner after the move.
+10. A person who controls the station writes with the voice of the owner, as
+   rule 5 of section 9.3 says. The station therefore runs no other service of
+   another person in the same account, and only the owner can sign in to it.
 
 ## 10. The path to other machines
 

@@ -38,6 +38,11 @@ export function set(agent, text) {
   return note || null;
 }
 
+// The note with the time that the agent wrote it.
+export function entry(agent) {
+  return readAll()[key(agent)] ?? null;
+}
+
 export function get(agent) {
   return readAll()[key(agent)]?.text ?? null;
 }

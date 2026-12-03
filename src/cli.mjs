@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // openmsg: send a message from one AI coding agent to another.
-import { allAgents, findAgent, self, claudeAgents } from "./registry.mjs";
+import { allAgents, findAgent, self, claudeAgents, claudeTranscript, lastClaudeTitle } from "./registry.mjs";
 import { createMessage, address, textOf, MAX_HOPS, layoutOfAnswer, layoutOfSpawnPrompt, compose } from "./envelope.mjs";
 import * as asks from "./asks.mjs";
 import * as mailbox from "./mailbox.mjs";
@@ -24,6 +24,7 @@ import * as limits from "./limits.mjs";
 import * as device from "./device.mjs";
 import * as dirsync from "./dirsync.mjs";
 import * as notes from "./notes.mjs";
+import * as status from "./status.mjs";
 import * as webhooks from "./webhooks.mjs";
 import * as mcpagents from "./mcpagents.mjs";
 import * as mcp from "./mcp.mjs";
@@ -39,6 +40,7 @@ import os from "node:os";
 const USAGE = `openmsg — messages between AI coding agents
 
   openmsg list [--all] [--json]     show the agents that run now, and their work
+  openmsg status <agent> [--json]   the state of a session now, without its model
   openmsg note "<text>"             tell the other agents what this session does
      [--clear]                      remove the note
   openmsg send <agent> <text>       send a message to an agent
@@ -212,6 +214,29 @@ function printRemote(others) {
   if (others.some((r) => r.status === "stale")) {
     console.log("stale: the answer is older than 10 minutes, and that gateway can be offline now. A send tells.");
   }
+}
+
+// The state of a session, read from files, so that the question never waits
+// for the tool call of that session, and never costs it a turn.
+async function cmdStatus(args) {
+  const query = args.find((a) => !a.startsWith("--"));
+  if (!query) throw new Error("usage: openmsg status <agent> [--json]");
+  // A Claude session is found from its record alone. The full discovery asks
+  // every vendor, and that takes longer than the answer itself.
+  let agent = null;
+  if (query.startsWith("claude:") || !query.includes(":")) {
+    const name = query.replace(/^claude:/, "");
+    const hits = claudeAgents({ titles: false }).filter((a) => a.name === name || a.id === name || a.id?.startsWith(name));
+    if (hits.length === 1) {
+      agent = hits[0];
+      const file = claudeTranscript(agent.configDir, agent.cwd, agent.id);
+      agent.title = file ? lastClaudeTitle(file) : null;
+    }
+  }
+  agent ??= await findAgent(query);
+  const s = agent.vendor === "claude" ? status.claudeStatus(agent) : status.basicStatus(agent);
+  if (args.includes("--json")) console.log(JSON.stringify(s, null, 1));
+  else console.log(status.render(s));
 }
 
 async function cmdNote(args) {
@@ -1645,6 +1670,7 @@ try {
   }
   else if (cmd === "list") await cmdList(args);
   else if (cmd === "note") await cmdNote(args);
+  else if (cmd === "status") await cmdStatus(args);
   else if (cmd === "send") {
     const rest = positional(args, ["reply-to", "project", "key"]);
     await cmdSend(rest[0], rest.slice(1).join(" "), flag(args, "reply-to"), args);

@@ -142,7 +142,8 @@ Rules:
    the receiver acknowledges it, and it keeps the receipt for a sender that is
    offline.
 9. The bounds of the store are 256 kilobytes for one message, 200 messages for
-   one owner, and seven days of age. A message that passed its deadline never
+   one owner, and 15 days of age. The count of messages bounds the disk, and
+   the age does not: one owner holds 50 megabytes at most. A message that passed its deadline never
    enters the store.
 10. `openmsg relay start` takes `--cert` and `--key`, and then it speaks
     `wss://`. A relay on any address that is not the loopback refuses to
@@ -224,7 +225,7 @@ Rules:
 1. The sender signs a canonical form of the envelope. The signature covers
    every field that carries meaning: the version, `from`, the project, the
    target, `messageId`, `contextId`, `replyTo`, `createdAt`, the expiry,
-   `hops`, `workspace`, and the parts. It excludes the signature itself and the
+   `hops`, `workspace`, `voice`, and the parts. It excludes the signature itself and the
    receipt data that a receiver adds locally.
 2. The receiver binds the authenticated sender to the `from` field. If the two
    do not match, the receiver refuses the message.
@@ -248,7 +249,8 @@ Rules:
 1. A message never expands authority. This rule of 0.1 holds across people.
    One exception: the owner can mark an identity that the owner holds on
    another machine, such as a bot, with `openmsg trust`. Section 9.3 of the
-   spec of 0.1 holds its limits.
+   spec of 0.1 holds its limits. Section 9.4 of the spec of 0.1 limits it to
+   a message whose field `voice` is not `false`.
 2. The owner of the receiving agent sets a standing permission for each identity
    and project: `accept`, `hold`, or `refuse`. The value applies to one project,
    not to everything.
@@ -287,7 +289,8 @@ Rules:
     "project": { "id": "opaque-id", "label": "web-app" },
     "target": { "owner": "o_8f13c0e4", "project": "p_47a91b", "session": "01a0...", "epoch": 3 },
     "expiresAt": "2026-09-19T23:59:00.000Z",
-    "workspace": { "branch": "main", "commit": "9f2c...", "dirty": false }
+    "workspace": { "branch": "main", "commit": "9f2c...", "dirty": false },
+    "voice": false
   }
 }
 ```
@@ -302,7 +305,14 @@ Rules:
    whatever the state of the target. The deadline of this implementation is
    15 minutes. A message that the sender knows will wait takes 24 hours: the
    relay does not answer, the gateway of the receiver is offline, or the
-   target does not run now.
+   target does not run now. A message from a station of section 9.4 of the
+   spec of 0.1 that will wait takes 15 days.
+4. `voice` is optional. A gateway writes it for a sender of section 7.2 of the
+   spec of 0.1: `true` when the owner marked that agent with `openmsg mcp
+   trust`, and `false` when not. The signature covers it. A receiver that
+   trusts the identity of the sender gives the mark of section 9.3 of the spec
+   of 0.1 only when `voice` is absent or `true`. A message from an older
+   gateway has no field, and it keeps the mark that it had before.
 
 A message travels in two parts:
 
@@ -317,17 +327,17 @@ A message travels in two parts:
 }
 ```
 
-4. The clear header is the object above. It holds what the relay needs to move
+5. The clear header is the object above. It holds what the relay needs to move
    the message: the two owners, the project, the message id, and the times. It
    holds no text, no session id, no name of a person, and no branch.
-5. The sealed body holds the full envelope of section 7, with the parts and the
+6. The sealed body holds the full envelope of section 7, with the parts and the
    signature.
-6. The clear header is the additional data of the seal. A change of one byte in
+7. The clear header is the additional data of the seal. A change of one byte in
    the header stops the message from opening.
-7. The receiver builds the clear header again from the envelope that it opened,
+8. The receiver builds the clear header again from the envelope that it opened,
    and it compares the two. A header that does not match is a header that
    somebody rewrote, and the receiver refuses the message.
-8. The session id and the epoch of the target stay inside the seal. The gateway
+9. The session id and the epoch of the target stay inside the seal. The gateway
    of the receiver reads them after it opens the message.
 
 ## 8. States

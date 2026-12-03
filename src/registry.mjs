@@ -41,11 +41,13 @@ export function claudeConfigDirs() {
 }
 
 // Claude Code writes one file for each session, with the path of its inbox socket.
-export function claudeAgents() {
+// `titles: false` reads no transcript. A caller that needs one session reads
+// the title of that session alone.
+export function claudeAgents({ titles = true } = {}) {
   const out = [];
   const seen = new Set();
   for (const config of claudeConfigDirs()) {
-    for (const agent of claudeAgentsIn(config)) {
+    for (const agent of claudeAgentsIn(config, { titles })) {
       if (seen.has(agent.id)) continue;
       seen.add(agent.id);
       out.push(agent);
@@ -77,7 +79,7 @@ export function claudeSessionName(sessionId) {
   return null;
 }
 
-function claudeAgentsIn(config) {
+function claudeAgentsIn(config, { titles = true } = {}) {
   const dir = path.join(config, "sessions");
   let files = [];
   try {
@@ -101,7 +103,11 @@ function claudeAgentsIn(config) {
       pid: rec.pid,
       cwd: rec.cwd,
       status: rec.status ?? "unknown",
-      title: claudeTitle(config, rec.cwd, rec.sessionId),
+      // Claude Code writes the state of the session into this record at each
+      // change: busy, idle, or waiting, with the dialog that it waits for.
+      waitingFor: typeof rec.waitingFor === "string" ? rec.waitingFor : null,
+      statusUpdatedAt: rec.statusUpdatedAt ?? null,
+      title: titles ? claudeTitle(config, rec.cwd, rec.sessionId) : null,
       // A program that uses the SDK, such as a memory observer, starts a
       // session too. It is not a session that a person talks to.
       background: rec.entrypoint === "sdk-cli",
@@ -118,7 +124,7 @@ function claudeAgentsIn(config) {
 // Claude Code keeps the transcript of a session in a directory that the
 // working directory names, with each character that is not a letter or a digit
 // changed to "-".
-function claudeTranscript(config, cwd, sessionId) {
+export function claudeTranscript(config, cwd, sessionId) {
   const root = path.join(config, "projects");
   const file = `${sessionId}.jsonl`;
   if (cwd) {

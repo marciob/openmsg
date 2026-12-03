@@ -44,7 +44,7 @@ const toolNames = async (server) => (await server.handle({ jsonrpc: "2.0", id: 1
 test("an agent with no directory sees no tool for sessions, and a call of one is unknown", async () => {
   const s = stub();
   const server = mcp.createServer({ name: "reader", run: s.run });
-  assert.deepEqual(await toolNames(server), ["list_agents", "read_inbox", "send_message"]);
+  assert.deepEqual(await toolNames(server), ["list_agents", "read_inbox", "send_message", "session_status"]);
   const r = await call(server, "open_session", { dir: APP });
   assert.equal(r.error.code, -32602);
   assert.equal(s.calls.length, 0);

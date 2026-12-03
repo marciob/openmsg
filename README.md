@@ -98,6 +98,7 @@ native way, and gives all of them one command:
 ```
 openmsg list                  # the agents that run now, and the work of each
 openmsg note "<text>"         # tell the other agents what this one does
+openmsg status <agent>        # what a session does now, read without its model
 openmsg send <agent> "<text>" # deliver a message now
 openmsg inbox                 # the messages for this agent
 openmsg whoami                # how other agents address this one

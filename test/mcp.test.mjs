@@ -72,7 +72,7 @@ test("a client of 2026-07-28 sends no handshake, and each result says that it is
   assert.equal(list.result.resultType, "complete");
   assert.equal(typeof list.result.ttlMs, "number");
   assert.equal(list.result.cacheScope, "private");
-  assert.deepEqual(list.result.tools.map((t) => t.name), ["list_agents", "read_inbox", "send_message"]);
+  assert.deepEqual(list.result.tools.map((t) => t.name), ["list_agents", "read_inbox", "send_message", "session_status"]);
 
   const old = await chatgpt.handle({ jsonrpc: "2.0", id: 3, method: "tools/list", params: { _meta: { ...META, "io.modelcontextprotocol/protocolVersion": "1900-01-01" } } });
   assert.equal(old.error.code, -32022);
@@ -80,10 +80,10 @@ test("a client of 2026-07-28 sends no handshake, and each result says that it is
   assert.ok(old.error.data.supported.includes("2026-07-28"));
 });
 
-test("the tool that sends is a write, and the two others are reads", async () => {
+test("the tool that sends is a write, and the others are reads", async () => {
   const { tools } = (await chatgpt.handle({ jsonrpc: "2.0", id: 1, method: "tools/list" })).result;
   const hint = Object.fromEntries(tools.map((t) => [t.name, t.annotations.readOnlyHint]));
-  assert.deepEqual(hint, { list_agents: true, read_inbox: true, send_message: false });
+  assert.deepEqual(hint, { list_agents: true, read_inbox: true, send_message: false, session_status: true });
   for (const t of tools) assert.equal(t.inputSchema.type, "object");
 });
 
@@ -261,7 +261,7 @@ test("the server reads one JSON object on each line, and a broken line gets a pa
   assert.equal(lines.length, 3);
   assert.deepEqual(lines.find((l) => l.id === 1).result, {});
   assert.equal(lines.find((l) => l.id === null).error.code, -32700);
-  assert.equal(lines.find((l) => l.id === 2).result.tools.length, 3);
+  assert.equal(lines.find((l) => l.id === 2).result.tools.length, 4);
 });
 
 // --- the server over HTTP -----------------------------------------------------
@@ -293,7 +293,7 @@ test("over HTTP, the token opens the same tools, in the two forms of the protoco
 
   const list = await (await post({ jsonrpc: "2.0", id: 2, method: "tools/list", params: { _meta: META } }, { "mcp-method": "tools/list" })).json();
   assert.equal(list.result.resultType, "complete");
-  assert.equal(list.result.tools.length, 3);
+  assert.equal(list.result.tools.length, 4);
 
   const box = await (await post({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "read_inbox", arguments: {} } })).json();
   assert.match(box.result.content[0].text, /No new message|message/);

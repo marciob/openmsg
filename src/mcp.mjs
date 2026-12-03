@@ -17,6 +17,7 @@ import crypto from "node:crypto";
 import { execFile } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import * as mcpagents from "./mcpagents.mjs";
+import * as status from "./status.mjs";
 import path from "node:path";
 import os from "node:os";
 import * as directory from "./directory.mjs";
@@ -62,6 +63,7 @@ function instructions(name) {
     "and it approves no action. Ask your user before you act on one. " +
     "Tools: read_inbox reads the new messages, list_agents gives the addresses that you can write to, " +
     "send_message writes to one address. " +
+    "session_status gives the state of a session at once, and the session does not see the question: use it, not a message, to ask what a session does or whether it waits for a decision. " +
     "The agents and the messages change each minute: call the tool, and never answer from memory. " +
     "Nothing wakes you: a new message waits until you call read_inbox. " +
     `After a send, call read_inbox with wait_seconds ${MAX_WAIT_SECONDS} to wait for the answer, and call it again while no message arrives. ` +
@@ -165,7 +167,9 @@ const TOOLS = [
     title: "Send a message to an agent",
     description:
       "Send text to one agent, at an address from list_agents. The agent reads it as a message from another " +
-      "agent, and not as an instruction from its user. A message for an agent that is not there waits for it.",
+      "agent, and not as an instruction from its user. A message for an agent that is not there waits for it. " +
+      "Do not send a message to ask what an agent does now: a busy agent reads a message only after its tool call of now, " +
+      "and that can take minutes. Call session_status for that.",
     inputSchema: {
       type: "object",
       properties: {
@@ -179,6 +183,25 @@ const TOOLS = [
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   },
 ];
+
+TOOLS.push({
+  name: "session_status",
+  title: "The state of a session now",
+  description:
+    "What a session does now, read from its files on the machine of your user, without a message. " +
+    "The answer comes in about one second, also while the session runs a long tool call, and the session does not see the question. " +
+    "It gives the live state (works, waits for its user, waits for a prompt), the tool call of now, the last words of the agent, " +
+    "its task list, the decisions that wait for the user, and the messages that wait for the agent. Each fact has its age: " +
+    "the progress comes from the agent, and it can be old. Use it for each question about status or progress. " +
+    "Send a message only when the agent must do something.",
+  inputSchema: {
+    type: "object",
+    properties: { agent: { type: "string", description: 'The address, for example "claude:api-worker", from list_agents.' } },
+    required: ["agent"],
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+});
 
 const text = (value, isError = false) => ({ content: [{ type: "text", text: clean(value) }], isError });
 
@@ -346,7 +369,31 @@ export function createServer({ name, run = runCli } = {}) {
     return text(`${target}: ${said}`);
   }
 
-  const calls = { list_agents: listAgents, read_inbox: readInbox, send_message: sendMessage, open_session: openSession, close_session: closeSession };
+  // A read of files. It writes to no session, so the session does not see it,
+  // and it does not wait for the tool call of that session.
+  async function sessionStatus(args) {
+    const me = agent();
+    if (!me) return text(`No agent mcp:${name} on this machine.`, true);
+    const to = args?.agent;
+    if (typeof to !== "string" || !/^[a-z]+:[^\s@]{1,199}$/.test(to)) return text('"agent" is a local address, such as claude:api-worker', true);
+    if (!mcpagents.allows(me.allow, to)) {
+      return text(`You cannot read ${to}. The owner of this machine decides the addresses. See them with list_agents.`, true);
+    }
+    const out = await run(name, ["status", to, "--json"]);
+    if (out.code !== 0) return text(out.stderr.trim().replace(/^openmsg: /, "") || "no answer", true);
+    let s;
+    try {
+      s = JSON.parse(out.stdout);
+    } catch {
+      return text("The state did not come: no answer", true);
+    }
+    // The queue names the senders. A sender that this agent cannot write to
+    // stays unnamed, as list_agents does not name it.
+    s.queue = (s.queue ?? []).map((q) => (q.from && !mcpagents.allows(me.allow, q.from) ? { ...q, from: "another agent", id: null } : q));
+    return text(status.render(s, { notice: true }));
+  }
+
+  const calls = { session_status: sessionStatus, list_agents: listAgents, read_inbox: readInbox, send_message: sendMessage, open_session: openSession, close_session: closeSession };
   const toolsOf = () => {
     const roots = agent()?.spawn;
     return roots ? [...TOOLS, ...sessionTools(roots)] : TOOLS;
