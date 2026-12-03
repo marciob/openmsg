@@ -50,7 +50,8 @@ const USAGE = `openmsg — messages between AI coding agents
      [--key <k>]                    replace the waiting message with that key
   openmsg clear project:<dir> --key <k>   remove the waiting message with that key
   openmsg waiting                   the project messages that wait for a session
-  openmsg inbox [--json] [--all]    show the messages for this agent
+  openmsg inbox [--json] [--all]    show the new messages for this agent, and mark them read
+     [--peek]                       show them, and change nothing (--all changes nothing too)
      [--wait <seconds>]             wait in this turn for a message, with no notice
   openmsg whoami                    show how this agent is addressed
   openmsg agy                       the token that lets openmsg wake an idle agy session
@@ -414,6 +415,14 @@ async function cmdInbox(args) {
     if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 600) throw new Error("--wait takes a number of seconds, from 1 to 600");
     await waitForMail(me, seconds * 1000);
   }
+  // --all and --peek only show. A look at the mailbox must not take a message
+  // from the agent that reads it next: on 2026-12-02 a webhook agent lost three
+  // messages that way.
+  const peek = args.includes("--peek") || args.includes("--all");
+  if (!args.includes("--json")) {
+    const from = process.env.OPENMSG_SELF ? " (from OPENMSG_SELF)" : "";
+    console.error(`mailbox of ${address(me)}${from}${peek ? ", read only" : ""}`);
+  }
   const all = mailbox.list(me, { unreadOnly: !args.includes("--all") });
   // The sender refuses a long chain, but a sender that does not follow this
   // spec can still write to the mailbox. The reader refuses it again.
@@ -446,6 +455,7 @@ async function cmdInbox(args) {
       }
     }
   }
+  if (peek) return;
   mailbox.markRead(me, rows.map((r) => r.messageId));
   await acknowledgeRead(rows);
 }
@@ -1665,7 +1675,9 @@ function commandName() {
 
 const [cmd, ...args] = process.argv.slice(2);
 try {
-  if (cmd === "--version" || cmd === "-v" || cmd === "version") {
+  // --help on any command prints the usage and runs nothing.
+  if (cmd === "--help" || cmd === "-h" || args.includes("--help") || args.includes("-h")) console.log(USAGE);
+  else if (cmd === "--version" || cmd === "-v" || cmd === "version") {
     console.log(JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version);
   }
   else if (cmd === "list") await cmdList(args);

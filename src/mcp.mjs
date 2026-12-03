@@ -150,7 +150,7 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        all: { type: "boolean", description: "Also give the messages that you read before." },
+        all: { type: "boolean", description: "Also give the messages that you read before. With it, no message changes to read." },
         // The server enforces the bound. The schema stays plain, because a
         // client converts it to the schema of its own model.
         wait_seconds: {

@@ -780,6 +780,15 @@ With `--json`, the output is one object:
 A reader marks only the messages in `messages` as read. A refused message keeps
 its state, so the next read reports it again.
 
+`--all` and `--peek` only show. They mark no message as read, and they
+acknowledge no message. A look at the mailbox, for a debug, then takes no
+message from the agent that reads next. `--help` prints the usage and does
+not read the mailbox.
+
+Without `--json`, one line goes to the standard error. It names the mailbox,
+and it says when the name came from `OPENMSG_SELF`. A variable from a shell
+profile can name the mailbox of another agent, and this line shows it.
+
 ### 11.2 The project box
 
 The project box keeps the messages to a `project:` address. It is separate from

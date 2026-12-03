@@ -223,6 +223,25 @@ test("a message whose notice failed still reaches the agent, and the read acknow
   assert.equal(as(BOB, () => inbound.find(wire.messageId)).status, "agent-acknowledged");
 });
 
+test("inbox --all, --peek, and --help change nothing, and a plain inbox still takes the message", async () => {
+  const wire = letter("MARKER-PEEK");
+  await asAsync(BOB, () => gateway.receive(wire, { deliver: deliverLocal }));
+  for (const look of [["--all", "--json"], ["--peek"], ["--help"], ["-h"]]) {
+    await cli(["inbox", ...look]);
+    assert.equal(as(BOB, () => inbound.find(wire.messageId)).status, "adapter-accepted", look.join(" "));
+  }
+  const help = await cli(["inbox", "--help"]);
+  assert.match(help.stdout, /openmsg inbox/);
+  assert.doesNotMatch(help.stdout, /MARKER-PEEK/);
+  const peek = await cli(["inbox", "--peek"]);
+  assert.match(peek.stdout, /MARKER-PEEK/);
+  assert.match(peek.stderr, /mailbox of webhook:grok \(from OPENMSG_SELF\), read only/);
+  const read = await cli(["inbox"]);
+  assert.match(read.stdout, /MARKER-PEEK/);
+  assert.equal(as(BOB, () => inbound.find(wire.messageId)).status, "agent-acknowledged");
+  assert.match((await cli(["inbox"])).stdout, /no messages/);
+});
+
 test("a held message sends no notice, and the mailbox stays empty", async () => {
   as(BOB, () => permissions.set(PROJECT, alice.ownerId, "hold"));
   requests.length = 0;
