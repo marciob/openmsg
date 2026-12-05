@@ -145,6 +145,14 @@ Rules:
    one owner, and 15 days of age. The count of messages bounds the disk, and
    the age does not: one owner holds 50 megabytes at most. A message that passed its deadline never
    enters the store.
+   The 256 kilobytes are 262144 bytes of the sealed message, as JSON. The seal
+   and the envelope make a text bigger: a plain text of 195 kilobytes fits,
+   and a text that is JSON fits up to about 170 kilobytes. A gateway with a
+   direct address has the same limit. The sender measures the sealed message
+   before it sends. For a bigger one, it sends nothing, it keeps nothing in
+   its outbox, and it gives the two sizes and the limit. The sender then
+   sends the text in parts, each one a message. No part of the protocol
+   divides a message.
 10. `openmsg relay start` takes `--cert` and `--key`, and then it speaks
     `wss://`. A relay on any address that is not the loopback refuses to
     start without them. An operator whose proxy ends TLS adds `--insecure`,

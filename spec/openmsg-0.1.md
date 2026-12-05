@@ -120,6 +120,15 @@ of openmsg stay in one object, under the key `openmsg`.
 
 An implementation must keep a field that it does not know, and must pass it on.
 
+The text of a part comes from the command line, from a file, or from the
+standard input: `openmsg send <agent> "<text>"`, `openmsg send <agent> --file
+<path>`, and `openmsg send <agent> -`. One argument of a command has a limit of
+size, which is 128 kilobytes on Linux. A file and the standard input have none.
+The command takes one line end from the end of a file or of the standard
+input, because a shell adds it. It refuses an empty text, and a text in two
+places. A message for another person has a limit of size: rule 9 of section 4
+of the specification of version 0.2 gives it.
+
 ## 5. What the receiving model reads
 
 An adapter does not give the JSON to the model. It gives this text:

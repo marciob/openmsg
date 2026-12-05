@@ -143,6 +143,40 @@ test("send to a project with no session keeps the message, and clear removes it"
   assert.equal(projectbox.waiting(dir).length, 0);
 });
 
+// One argument of a command has a limit: 128 kilobytes on Linux. A file and
+// the standard input have none.
+test("send takes its text from a file, and from the standard input", () => {
+  const dir = project();
+  const big = `MARKER-FILE ${"x".repeat(300 * 1024)} END-FILE`;
+  const file = path.join(project(), "body.txt");
+  fs.writeFileSync(file, `${big}\n`);
+  assert.match(cli("send", `project:${dir}`, "--file", file, "--key", "a"), /waits in/);
+  assert.equal(projectbox.waiting(dir)[0].parts[0].text, big, "the whole text, with no line end of the shell");
+
+  const piped = (args) =>
+    execFileSync("node", [CLI, ...args], {
+      env: { ...process.env, OPENMSG_HOME: HOME, OPENMSG_SELF: "cron:memcheck" },
+      encoding: "utf8",
+      input: "MARKER-STDIN line one\nline two\n",
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+  for (const [key, form] of [["b", ["-"]], ["c", ["--file", "-"]]]) {
+    assert.match(piped(["send", `project:${dir}`, ...form, "--key", key]), /waits in/);
+    const row = projectbox.waiting(dir).find((m) => m.openmsg.key === key);
+    assert.equal(row.parts[0].text, "MARKER-STDIN line one\nline two");
+  }
+});
+
+test("send refuses a text in two places, an empty file, and a file that is not there", () => {
+  const dir = project();
+  const file = path.join(project(), "body.txt");
+  fs.writeFileSync(file, "\n");
+  assert.throws(() => cli("send", `project:${dir}`, "words", "--file", file), /give the text one time/);
+  assert.throws(() => cli("send", `project:${dir}`, "--file", file), /is empty/);
+  assert.throws(() => cli("send", `project:${dir}`, "--file", `${file}.no`), /cannot read .*ENOENT/);
+  assert.equal(projectbox.waiting(dir).length, 0);
+});
+
 test("send to a directory that does not exist fails", () => {
   assert.throws(() => cli("send", "project:/no/such/dir/openmsg", "x"), /no directory/);
 });

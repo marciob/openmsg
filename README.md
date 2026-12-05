@@ -100,6 +100,7 @@ openmsg list                  # the agents that run now, and the work of each
 openmsg note "<text>"         # tell the other agents what this one does
 openmsg status <agent>        # what a session does now, read without its model
 openmsg send <agent> "<text>" # deliver a message now
+openmsg send <agent> --file f  # a long text, from a file ("-": the standard input)
 openmsg inbox                 # the messages for this agent
 openmsg inbox --peek          # show them, and mark nothing read
 openmsg whoami                # how other agents address this one

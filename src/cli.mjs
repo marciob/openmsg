@@ -45,6 +45,8 @@ const USAGE = `openmsg — messages between AI coding agents
      [--clear]                      remove the note
   openmsg send <agent> <text>       send a message to an agent
      [--reply-to <message-id>]      keep the conversation of that message
+  openmsg send <agent> --file <path>   the text is the content of that file
+  openmsg send <agent> -            the text is the standard input (also: --file -)
   openmsg send project:<dir> <text> the next session in that directory takes it
   openmsg send project:<name>@<owner> <text>   the same, in a directory of another person
      [--key <k>]                    replace the waiting message with that key
@@ -254,8 +256,62 @@ async function cmdNote(args) {
   console.log(note ? `${address(me)}: ${note}` : `${address(me)}: note removed`);
 }
 
+// The text of a send: the words of the command line, the content of a file,
+// or the standard input. One argument of a command has a limit (128 kilobytes
+// on Linux), and a file and the standard input have none.
+async function textOfSend(words, file) {
+  const fromInput = file === "-" || (file === null && words.length === 1 && words[0] === "-");
+  if (file !== null && words.length > 0) {
+    throw new Error("give the text one time: on the command line, or with --file");
+  }
+  if (fromInput) {
+    if (process.stdin.isTTY) throw new Error("the standard input is a terminal. Pipe the text in: <command> | openmsg send <agent> -");
+    const chunks = [];
+    for await (const chunk of process.stdin) chunks.push(chunk);
+    return oneText(Buffer.concat(chunks), "the standard input");
+  }
+  if (file !== null) {
+    let bytes;
+    try {
+      bytes = fs.readFileSync(file);
+    } catch (e) {
+      throw new Error(`cannot read ${file}: ${e.code ?? e.message}`);
+    }
+    return oneText(bytes, file);
+  }
+  return words.join(" ");
+}
+
+// A shell adds one line end to the output of a command. That line end is not
+// part of the text.
+function oneText(bytes, source) {
+  const text = bytes.toString("utf8").replace(/\r?\n$/, "");
+  if (!text) throw new Error(`${source} is empty, so there is no text to send`);
+  return text;
+}
+
+// A message for another person has a limit of size. The relay and a gateway
+// refuse a bigger one, so the sender stops here, with the numbers. Rule 9 of
+// section 4 of the spec of 0.2.
+function refuseTooBig(wire, text) {
+  const limit = Math.min(relay.LIMITS.messageBytes, gateway.MAX_BODY);
+  const size = Buffer.byteLength(JSON.stringify(wire));
+  if (size <= limit) return;
+  const textBytes = Buffer.byteLength(text);
+  // The envelope and the seal make the text bigger by about the same factor
+  // for a smaller text of the same kind.
+  const fits = Math.floor((textBytes * limit) / size / 1024 / 10) * 10;
+  throw new Error(
+    `the message is too big: ${size} bytes sealed, and the limit is ${limit}. ` +
+      `The text is ${textBytes} bytes. A text of this kind fits up to about ${fits} kilobytes. ` +
+      "Send it in parts, each one a message. Nothing was sent.",
+  );
+}
+
 async function cmdSend(target, text, replyTo = null, args = []) {
-  if (!target || !text) throw new Error('usage: openmsg send <agent> "<text>" [--reply-to <message-id>]');
+  if (!target || !text) {
+    throw new Error('usage: openmsg send <agent> "<text>" [--reply-to <message-id>]. For a long text: --file <path>, or - for the standard input');
+  }
   // An alias with an owner, such as "claude:api-worker@alice", belongs to
   // another person. That message goes through the two gateways.
   // "project:web-app@alice" names a directory of another person by its name.
@@ -1038,6 +1094,12 @@ async function cmdSendRemote(target, text, replyTo, args) {
     ttlMs: fromCache || row.live === false ? remote.WAIT_TTL_MS : remote.DEFAULT_TTL_MS,
   });
   const wire = remote.pack(message, { recipient: member, sealTo });
+  try {
+    refuseTooBig(wire, text);
+  } catch (e) {
+    link?.close();
+    throw e;
+  }
   const how = {
     "adapter-accepted": `reached the agent of ${member.label}`,
     held: `waits for ${member.label} to accept you`,
@@ -1684,8 +1746,8 @@ try {
   else if (cmd === "note") await cmdNote(args);
   else if (cmd === "status") await cmdStatus(args);
   else if (cmd === "send") {
-    const rest = positional(args, ["reply-to", "project", "key"]);
-    await cmdSend(rest[0], rest.slice(1).join(" "), flag(args, "reply-to"), args);
+    const rest = positional(args, ["reply-to", "project", "key", "file"]);
+    await cmdSend(rest[0], await textOfSend(rest.slice(1), flag(args, "file")), flag(args, "reply-to"), args);
   }
   else if (cmd === "inbox") await cmdInbox(args);
   else if (cmd === "clear") cmdClear(args);

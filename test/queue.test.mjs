@@ -98,6 +98,21 @@ test("with no relay, a message waits in the outbox of the sender, with a deadlin
   assert.match((await cli(["outbox"])).stdout, /on this machine, the relay did not answer/);
 });
 
+test("a text that is too big for the relay stops at the sender, with the numbers", async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "openmsg-qf-")), "big.json");
+  fs.writeFileSync(file, JSON.stringify({ posts: "p".repeat(300 * 1024) }));
+  await assert.rejects(
+    cli(["send", "cursor:reviewer@bob", "--file", file]),
+    (e) => {
+      assert.match(e.stderr, /the message is too big: \d+ bytes sealed, and the limit is 262144/);
+      assert.match(e.stderr, /fits up to about \d+ kilobytes/);
+      assert.match(e.stderr, /Nothing was sent/);
+      return true;
+    },
+  );
+  assert.equal(as(ALICE, () => outbox.list()).length, 1, "the outbox holds no new message");
+});
+
 test("a message that passed its deadline in the outbox does not go", async () => {
   const old = as(ALICE, () => {
     const message = remote.createRemote({
