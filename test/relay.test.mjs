@@ -211,6 +211,26 @@ test("the sender keeps the message until a receipt says that it arrived", async 
   );
 });
 
+test("a JSON text of 500 kilobytes passes through the relay and arrives whole", async () => {
+  const rows = as(ALICE, () => directory.routingOf(PROJECT, bob.ownerId).rows);
+  const post = { id: "1796454948000000000", text: 'A post with "quotes"\nand a second line', likes: 12 };
+  const big = JSON.stringify({ req_id: "MARKER-BIG", posts: Array(5500).fill(post) });
+  assert.ok(Buffer.byteLength(big) > 500_000, `the text is ${Buffer.byteLength(big)} bytes`);
+  const before = stubLines().length;
+  const sent = await aliceSends(big, rows);
+  assert.equal(sent.answer.type, "stored", `${sent.answer.reason}: ${Buffer.byteLength(JSON.stringify(sent.wire))} bytes sealed`);
+  let receipt = null;
+  for (let i = 0; i < 60 && !receipt; i += 1) {
+    await sleep(50);
+    receipt = sent.receipts.find((r) => r.messageId === sent.messageId);
+  }
+  sent.link.close();
+  assert.equal(receipt?.status, "adapter-accepted");
+  const read = stubLines().slice(before);
+  assert.equal(read.length, 1);
+  assert.ok(read[0].text.includes(big), "the agent got every byte of the text");
+});
+
 test("a receipt for a sender that was offline waits at the relay", async () => {
   // Nobody is online: Alice sends, and she leaves before Bob answers.
   for (const c of children) c.kill();

@@ -141,14 +141,17 @@ Rules:
    `stored` only after the message is on its disk. It forgets the message when
    the receiver acknowledges it, and it keeps the receipt for a sender that is
    offline.
-9. The bounds of the store are 256 kilobytes for one message, 200 messages for
+9. The bounds of the store are 768 kilobytes for one message, 200 messages for
    one owner, and 15 days of age. The count of messages bounds the disk, and
-   the age does not: one owner holds 50 megabytes at most. A message that passed its deadline never
+   the age does not: one owner holds 150 megabytes at most. A message that passed its deadline never
    enters the store.
-   The 256 kilobytes are 262144 bytes of the sealed message, as JSON. The seal
-   and the envelope make a text bigger: a plain text of 195 kilobytes fits,
-   and a text that is JSON fits up to about 170 kilobytes. A gateway with a
-   direct address has the same limit. The sender measures the sealed message
+   The 768 kilobytes are 786432 bytes of the sealed message, as JSON. One
+   frame of the WebSocket takes 1048576 bytes, and the limit stays below it.
+   The seal and the envelope make a text bigger: a plain text of 570
+   kilobytes fits, and a text that is JSON fits up to about 500 kilobytes. A
+   gateway with a direct address has the same limit. Before version 0.10.2
+   the limit was 256 kilobytes, and a sender, a relay, or a gateway of an
+   older version refuses a bigger message. The sender measures the sealed message
    before it sends. For a bigger one, it sends nothing, it keeps nothing in
    its outbox, and it gives the two sizes and the limit. The sender then
    sends the text in parts, each one a message. No part of the protocol

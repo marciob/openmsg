@@ -42,7 +42,7 @@ export const PATHS = {
   routing: "/openmsg/v2/routing",
   receipt: "/openmsg/v2/receipt",
 };
-export const MAX_BODY = 256 * 1024;
+export const MAX_BODY = 768 * 1024;
 // A signed request that is older than this window is refused, so a request
 // that somebody records cannot work again later.
 export const REQUEST_WINDOW_MS = 120_000;

@@ -22,7 +22,9 @@ import { verifyRecord, sameKeys, MAX_RECORD_BYTES } from "./dirsync.mjs";
 import { accepts, handshake } from "./wsframe.mjs";
 
 export const LIMITS = {
-  messageBytes: 256 * 1024,
+  // One sealed message, as JSON. The frame of the WebSocket takes 1 MiB, and
+  // the frame holds the message and a few fields more.
+  messageBytes: 768 * 1024,
   perOwner: 200,
   ageMs: 7 * 24 * 3600 * 1000,
   helloWindowMs: 120_000,
