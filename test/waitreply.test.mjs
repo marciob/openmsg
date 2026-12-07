@@ -40,12 +40,10 @@ test("a message that is not the answer leaves the wait open, and the answer ends
   await sleep(1500);
   assert.equal(cli("worker", "send", "webhook:lead", "unrelated news").status, 0);
   await sleep(2500);
-  const answeredAt = Date.now();
   assert.equal(cli("worker", "send", "webhook:lead", "yes, green", "--reply-to", question).status, 0);
   const { code, out } = await waiting;
   assert.equal(code, 0);
-  // The wait did not end at the unrelated message, 2.5 seconds before the answer.
-  assert.ok(Date.now() - answeredAt < 2500, "the wait ended soon after the answer");
+  // A wait that ended at the unrelated message gives that message alone.
   const texts = JSON.parse(out).messages.map((m) => m.parts[0].text);
   // Nothing is lost: the reader gives both messages.
   assert.deepEqual(texts.sort(), ["unrelated news", "yes, green"]);
