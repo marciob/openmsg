@@ -57,6 +57,7 @@ const USAGE = `openmsg — messages between AI coding agents
   openmsg inbox [--json] [--all]    show the new messages for this agent, and mark them read
      [--peek]                       show them, and change nothing (--all changes nothing too)
      [--wait <seconds>]             wait in this turn for a message, with no notice
+     [--reply-to <message-id>]      with --wait: wait only for the answer to that message
   openmsg whoami                    show how this agent is addressed
   openmsg agy                       the token that lets openmsg wake an idle agy session
   openmsg webhook add <name> <url>  name an agent that wakes on an HTTP request
@@ -319,10 +320,10 @@ async function cmdSend(target, text, replyTo = null, args = []) {
   // "project:web-app@alice" names a directory of another person by its name.
   // A project address of this machine holds a path, and a path has a slash,
   // a dot, or a tilde.
-  if (/^project:[^/.~@][^/@]*@[^/@]+$/.test(target)) return cmdSendRemote(target, text, replyTo, args);
   if (flag(args, "once") !== null && (projectbox.isProjectAddress(target) || target.includes("@"))) {
     throw new Error("--once works for a session of this machine. A project message takes --key, which replaces the waiting message with that key");
   }
+  if (/^project:[^/.~@][^/@]*@[^/@]+$/.test(target)) return cmdSendRemote(target, text, replyTo, args);
   if (projectbox.isProjectAddress(target)) return cmdSendProject(target, text, replyTo, args);
   if (target.includes("@")) return cmdSendRemote(target, text, replyTo, args);
   const from = await self();
@@ -490,7 +491,9 @@ async function cmdInbox(args) {
   if (waitFor !== undefined && waitFor !== null) {
     const seconds = Number(waitFor);
     if (!Number.isFinite(seconds) || seconds <= 0 || seconds > 600) throw new Error("--wait takes a number of seconds, from 1 to 600");
-    await waitForMail(me, seconds * 1000);
+    await waitForMail(me, seconds * 1000, answers(flag(args, "reply-to")));
+  } else if (flag(args, "reply-to") !== null) {
+    throw new Error("--reply-to on inbox goes with --wait: openmsg inbox --wait <seconds> --reply-to <message-id>");
   }
   // --all and --peek only show. A look at the mailbox must not take a message
   // from the agent that reads it next: on 2026-12-02 a webhook agent lost three
@@ -537,9 +540,19 @@ async function cmdInbox(args) {
   await acknowledgeRead(rows);
 }
 
-async function waitForMail(me, ms) {
+// With --reply-to, only the answer to that message ends the wait. An id can
+// be the first 8 characters, as a header shows it. With no id, any message
+// ends it.
+function answers(id) {
+  if (id === null || id === undefined) return () => true;
+  if (id.length < 8) throw new Error("--reply-to needs at least the first 8 characters of the message id");
+  return (r) => typeof r.openmsg?.replyTo === "string" && r.openmsg.replyTo.startsWith(id);
+}
+
+async function waitForMail(me, ms, wanted = () => true) {
   const end = Date.now() + ms;
-  if (mailbox.list(me, { unreadOnly: true }).length > 0) return;
+  const arrived = () => mailbox.list(me, { unreadOnly: true }).some(wanted);
+  if (arrived()) return;
   mailbox.markWaiting(me, end);
   const stop = () => mailbox.clearWaiting(me);
   process.once("SIGINT", () => {
@@ -549,7 +562,7 @@ async function waitForMail(me, ms) {
   try {
     while (Date.now() < end) {
       await new Promise((r) => setTimeout(r, 1000));
-      if (mailbox.list(me, { unreadOnly: true }).length > 0) return;
+      if (arrived()) return;
     }
   } finally {
     stop();

@@ -553,6 +553,13 @@ A reply is a new message. It is not a return value.
 2. A reply keeps the `contextId` of the message that it answers.
 3. A reply sets `replyTo` to the `messageId` that it answers.
 4. An implementation must not read the screen of an agent to find a reply.
+5. An agent that waits for the answer to one message runs `openmsg inbox
+   --wait <seconds> --reply-to <message-id>`. Only a message whose `replyTo`
+   starts with that id ends the wait. The id has at least 8 characters, as a
+   header shows it. An answer that arrived before the wait started ends it at
+   once. When the wait ends, the reader returns every unread message, as
+   section 11.1 says. A message that is not the answer stays unread until
+   then, and it is not lost.
 
 ### 8.1 A send that goes one time
 
