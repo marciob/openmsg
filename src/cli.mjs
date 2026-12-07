@@ -896,7 +896,7 @@ async function cmdAnswer(args) {
   const row = isReview
     ? asks.review(id, { choice: flag(args, "choice"), comment: flag(args, "comment") }, via)
     : asks.answer(id, word === "yes", via);
-  const live = (await allAgents()).find((a) => a.vendor === row.from.vendor && a.id === row.from.id);
+  const live = (await allAgents({ vendor: row.from.vendor })).find((a) => a.id === row.from.id);
   const to = live ?? row.from;
   const parts = layoutOfAnswer(row);
   const message = createMessage({

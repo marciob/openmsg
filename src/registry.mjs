@@ -9,7 +9,14 @@ import { agents as webhookAgents } from "./webhooks.mjs";
 import { agents as mcpAgents } from "./mcpagents.mjs";
 import { promisify } from "node:util";
 
-const run = promisify(execFile);
+const execFileAsync = promisify(execFile);
+// Each program that discovery starts is counted. A test reads the count to
+// prove that an address with a vendor runs no search of another vendor.
+export const programs = { count: 0 };
+const run = (file, args) => {
+  programs.count++;
+  return execFileAsync(file, args);
+};
 const HOME = os.homedir();
 
 function alive(pid) {
@@ -556,12 +563,17 @@ export async function agyAgents({ dir = agyDir() } = {}) {
   return out;
 }
 
-export async function allAgents() {
+// With a vendor, only the discovery of that vendor runs, and the result is
+// the list of every vendor with only the rows of that vendor. The search of
+// Codex, OpenCode, and agy runs lsof, and an address such as "webhook:bot"
+// does not need it.
+export async function allAgents({ vendor = null } = {}) {
+  const want = (v) => !vendor || vendor === v;
   const [claude, opencode, codex, agy] = await Promise.all([
-    Promise.resolve(claudeAgents()),
-    opencodeAgents(),
-    codexAgents(),
-    agyAgents(),
+    want("claude") ? claudeAgents() : [],
+    want("opencode") ? opencodeAgents() : [],
+    want("codex") ? codexAgents() : [],
+    want("agy") ? agyAgents() : [],
   ]);
   // An agent with no push entry point reports itself from its hook. A session
   // that discovery found already is not listed a second time. Where agy keeps
@@ -571,7 +583,16 @@ export async function allAgents() {
   const agyExact = agyDiscoverable();
   const reported = registered().filter((a) => !found.has(`${a.vendor}:${a.id}`) && !(a.vendor === "agy" && agyExact));
   // An agent that wakes on an HTTP request has no session. Its owner named it.
-  return [...claude, ...opencode, ...codex, ...agy, ...reported, ...webhookAgents(), ...mcpAgents()];
+  const all = [
+    ...claude,
+    ...opencode,
+    ...codex,
+    ...agy,
+    ...reported,
+    ...(want("webhook") ? webhookAgents() : []),
+    ...(want("mcp") ? mcpAgents() : []),
+  ];
+  return vendor ? all.filter((a) => a.vendor === vendor) : all;
 }
 
 // Discovery of one vendor. The gateway needs the session of one published
@@ -598,8 +619,8 @@ export async function findSession(vendor, id) {
 }
 
 export async function findAgent(query) {
-  const agents = await allAgents();
   const [vendor, name] = query.includes(":") ? [query.split(":")[0], query.split(":").slice(1).join(":")] : [null, query];
+  const agents = await allAgents({ vendor });
   const matches = agents.filter(
     (a) => (!vendor || a.vendor === vendor) && (a.name === name || a.id === name || a.id?.startsWith(name)),
   );
