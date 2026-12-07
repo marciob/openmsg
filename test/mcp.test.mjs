@@ -171,6 +171,23 @@ test("one agent writes to another through the real command, and the other reads 
   assert.match(said(await call(chatgpt, "read_inbox")), /yes, I am here/);
 });
 
+test("a send_message with once delivers one time, and a bad key is refused", async () => {
+  mcpagents.add("retrier", { allow: ["mcp:helper"], perMinute: 10 });
+  const server = mcp.createServer({ name: "retrier" });
+  const first = await call(server, "send_message", { to: "mcp:helper", text: "MARKER-ONCE: deploy a1b2c3", once: "deploy-a1b2c3" });
+  assert.equal(first.isError, false, said(first));
+  const again = await call(server, "send_message", { to: "mcp:helper", text: "MARKER-ONCE: deploy a1b2c3", once: "deploy-a1b2c3" });
+  assert.equal(again.isError, false, said(again));
+  assert.match(said(again), /already sent to mcp:helper with --once deploy-a1b2c3/);
+  const box = said(await call(helper, "read_inbox"));
+  assert.equal(box.match(/MARKER-ONCE/g).length, 1);
+  for (const bad of ["--reply-to", "", "a b", 7, "x".repeat(129)]) {
+    const out = await call(server, "send_message", { to: "mcp:helper", text: "x", once: bad });
+    assert.equal(out.isError, true, `the key ${JSON.stringify(bad)} passed`);
+    assert.match(said(out), /"once" is a key/);
+  }
+});
+
 test("the list gives only the addresses that the agent can write to", async () => {
   const text = said(await call(chatgpt, "list_agents"));
   assert.match(text, /mcp:helper/);

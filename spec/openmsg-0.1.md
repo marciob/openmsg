@@ -578,6 +578,10 @@ sends again. Without a key, the target then gets the message two times.
    `--key`, which replaces the waiting message (section 11.2). A message for
    another person has the outbox of the sender (spec of 0.2).
 6. The envelope holds the key in `openmsg.once`.
+7. The tool `send_message` of the MCP server (section 7.2) takes the key as
+   `once`. The key has 1 to 128 characters: letters, digits, and `. _ : / -`.
+   It starts with a letter or a digit. A send that delivers nothing still
+   counts against the limit of messages in one minute.
 
 ## 9. Trust
 

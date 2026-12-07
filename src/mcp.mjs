@@ -30,6 +30,8 @@ const VERSION_KEY = "io.modelcontextprotocol/protocolVersion";
 const SERVER_KEY = "io.modelcontextprotocol/serverInfo";
 const CLI = fileURLToPath(new URL("cli.mjs", import.meta.url));
 const MAX_TEXT = 20_000;
+// A key of --once. It starts with a letter or a digit, so it is never a flag.
+const ONCE_KEY = /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,127}$/;
 // A client of the web stops a tool call after about 60 seconds, so one wait
 // stays well under that. A model that waits longer calls again.
 export const MAX_WAIT_SECONDS = 45;
@@ -176,6 +178,12 @@ const TOOLS = [
         to: { type: "string", description: 'The address, for example "claude:api-worker" or "project:web-app@alice".' },
         text: { type: "string", description: "The text of the message." },
         reply_to: { type: "string", description: "The Id of the message that this one answers." },
+        once: {
+          type: "string",
+          description:
+            "A key of your choice, such as deploy-a1b2c3. A second send with the same key to the same address delivers nothing. " +
+            "Give a key when you send again after a call that failed or took too long. Letters, digits, and . _ : / - only.",
+        },
       },
       required: ["to", "text"],
       additionalProperties: false,
@@ -284,6 +292,10 @@ export function createServer({ name, run = runCli } = {}) {
     if (typeof body !== "string" || body.trim() === "") return text('"text" holds the text of the message', true);
     if (body.length > MAX_TEXT) return text(`The text is longer than ${MAX_TEXT} characters. Send less.`, true);
     if (replyTo !== undefined && !/^[0-9a-f-]{8,36}$/i.test(String(replyTo))) return text('"reply_to" is the Id of a message', true);
+    const onceKey = args?.once;
+    if (onceKey !== undefined && (typeof onceKey !== "string" || !ONCE_KEY.test(onceKey))) {
+      return text('"once" is a key of 1 to 128 letters, digits, and . _ : / -, and it starts with a letter or a digit', true);
+    }
     if (!mcpagents.allows(me.allow, to)) {
       return text(`You cannot write to ${to}. The owner of this machine decides the addresses. See them with list_agents.`, true);
     }
@@ -291,7 +303,7 @@ export function createServer({ name, run = runCli } = {}) {
     if (!slot.ok) return text(slot.why, true);
     // A word that starts with two dashes is a flag for the command line. A
     // text that starts so keeps its sense with one space before it.
-    const words = ["send", to, body.startsWith("--") ? ` ${body}` : body, ...(replyTo ? ["--reply-to", String(replyTo)] : [])];
+    const words = ["send", to, body.startsWith("--") ? ` ${body}` : body, ...(replyTo ? ["--reply-to", String(replyTo)] : []), ...(onceKey ? ["--once", onceKey] : [])];
     const out = await run(name, words);
     const said = [out.stdout.trim(), out.stderr.trim()].filter(Boolean).join("\n");
     if (out.code !== 0) return text(said || "the send failed", true);
