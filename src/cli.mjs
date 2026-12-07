@@ -32,6 +32,7 @@ import { createOAuth } from "./oauth.mjs";
 import * as spawn from "./spawn.mjs";
 import * as voiceowners from "./voiceowners.mjs";
 import * as agyWake from "./adapters/agy.mjs";
+import * as once from "./once.mjs";
 import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import path from "node:path";
@@ -45,6 +46,7 @@ const USAGE = `openmsg — messages between AI coding agents
      [--clear]                      remove the note
   openmsg send <agent> <text>       send a message to an agent
      [--reply-to <message-id>]      keep the conversation of that message
+     [--once <key>]                 a second send with that key sends nothing
   openmsg send <agent> --file <path>   the text is the content of that file
   openmsg send <agent> -            the text is the standard input (also: --file -)
   openmsg send project:<dir> <text> the next session in that directory takes it
@@ -318,6 +320,9 @@ async function cmdSend(target, text, replyTo = null, args = []) {
   // A project address of this machine holds a path, and a path has a slash,
   // a dot, or a tilde.
   if (/^project:[^/.~@][^/@]*@[^/@]+$/.test(target)) return cmdSendRemote(target, text, replyTo, args);
+  if (flag(args, "once") !== null && (projectbox.isProjectAddress(target) || target.includes("@"))) {
+    throw new Error("--once works for a session of this machine. A project message takes --key, which replaces the waiting message with that key");
+  }
   if (projectbox.isProjectAddress(target)) return cmdSendProject(target, text, replyTo, args);
   if (target.includes("@")) return cmdSendRemote(target, text, replyTo, args);
   const from = await self();
@@ -368,7 +373,23 @@ async function cmdSend(target, text, replyTo = null, args = []) {
     );
   }
 
-  const result = await deliverLocal(to, message);
+  // A key from --once makes a second send with that key deliver nothing.
+  const onceKey = flag(args, "once");
+  if (onceKey) {
+    message.openmsg.once = onceKey;
+    const first = once.take(from, to, onceKey, message.messageId);
+    if (first) {
+      console.log(`already sent to ${address(to)} with --once ${onceKey}${first.messageId ? ` (${first.messageId})` : ""}. Nothing was sent again`);
+      return;
+    }
+  }
+  let result;
+  try {
+    result = await deliverLocal(to, message);
+  } catch (e) {
+    if (onceKey) once.release(from, to, onceKey);
+    throw e;
+  }
   if (mcpagents.speaksForOwner(from)) {
     mcpagents.recordVoice({ from: address(from), to: address(to), messageId: message.messageId, text });
   }
@@ -1746,7 +1767,7 @@ try {
   else if (cmd === "note") await cmdNote(args);
   else if (cmd === "status") await cmdStatus(args);
   else if (cmd === "send") {
-    const rest = positional(args, ["reply-to", "project", "key", "file"]);
+    const rest = positional(args, ["reply-to", "project", "key", "file", "once"]);
     await cmdSend(rest[0], await textOfSend(rest.slice(1), flag(args, "file")), flag(args, "reply-to"), args);
   }
   else if (cmd === "inbox") await cmdInbox(args);

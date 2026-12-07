@@ -117,6 +117,7 @@ of openmsg stay in one object, under the key `openmsg`.
 | `openmsg.hops` | The addresses that the message passed through, oldest first. |
 | `openmsg.replyTo` | The `messageId` that this message answers, or `null`. |
 | `openmsg.key` | Optional. For a project message only. See section 11.2. |
+| `openmsg.once` | Optional. The key of `--once`. See section 8.1. |
 
 An implementation must keep a field that it does not know, and must pass it on.
 
@@ -552,6 +553,24 @@ A reply is a new message. It is not a return value.
 2. A reply keeps the `contextId` of the message that it answers.
 3. A reply sets `replyTo` to the `messageId` that it answers.
 4. An implementation must not read the screen of an agent to find a reply.
+
+### 8.1 A send that goes one time
+
+A sender that does not know whether a send arrived, such as after a timeout,
+sends again. Without a key, the target then gets the message two times.
+
+1. `openmsg send <agent> "<text>" --once <key>` sends the message one time.
+   A second send with the same key, from the same sender to the same target,
+   delivers nothing. It prints the `messageId` of the first send, and it
+   exits with the code 0.
+2. The sender and the target are compared by vendor and session id, not by
+   name.
+3. Of two sends at the same time with the same key, only one delivers.
+4. A send that fails gives the key back, so the next try can deliver.
+5. `--once` works for a session of this machine. A project message takes
+   `--key`, which replaces the waiting message (section 11.2). A message for
+   another person has the outbox of the sender (spec of 0.2).
+6. The envelope holds the key in `openmsg.once`.
 
 ## 9. Trust
 
