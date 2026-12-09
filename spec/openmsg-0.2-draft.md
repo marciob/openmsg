@@ -342,7 +342,8 @@ A message travels in two parts:
    the message: the two owners, the project, the message id, and the times. It
    holds no text, no session id, no name of a person, and no branch.
 6. The sealed body holds the full envelope of section 7, with the parts and the
-   signature.
+   signature. A part is text, or a file with its bytes, as section 5.2 of the
+   spec of 0.1 gives.
 7. The clear header is the additional data of the seal. A change of one byte in
    the header stops the message from opening.
 8. The receiver builds the clear header again from the envelope that it opened,
@@ -434,6 +435,7 @@ Rules:
 | `rate-limit` | That sender passed its rate. |
 | `turn-limit` | Remote messages started too many turns in that session. |
 | `queue-full` | Too many messages wait for the owner. |
+| `bad-file` | A file of the message fails a check: its bytes, its size, its hash, its type, its action URL, or the limit. Section 5.2 of the spec of 0.1. |
 
 ## 9. Delivery
 
@@ -459,7 +461,8 @@ Rules:
    receiver verifies the signature against its directory, and it refuses a
    request that is more than two minutes old.
 7. A gateway answers routing data for one project, and only to a member of that
-   project. It signs the answer.
+   project. It signs the answer. The answer holds `files` when the machine
+   takes files, as section 5.2 of the spec of 0.1 gives.
 8. The epoch of a published session counts the moves of one alias. A new
    session under one name takes the next epoch, and a message for the old epoch
    is refused.

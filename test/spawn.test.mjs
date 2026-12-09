@@ -281,3 +281,17 @@ test("only the owner sets the mark on an identity", () => {
     (e) => /only the owner changes this mark/.test(e.stderr.toString()),
   );
 });
+
+test("findProgram finds a program outside PATH, in the directory where it installs", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "om-find-"));
+  try {
+    assert.equal(spawn.findProgram("agy", { pathVar: "/nonexistent", home }), null);
+    fs.mkdirSync(path.join(home, ".gemini", "bin"), { recursive: true });
+    const agy = path.join(home, ".gemini", "bin", "agy");
+    fs.writeFileSync(agy, "#!/bin/sh\n", { mode: 0o755 });
+    assert.equal(spawn.findProgram("agy", { pathVar: "/nonexistent", home }), agy);
+    assert.equal(spawn.findProgram("nothing", { pathVar: "", home }), null);
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});

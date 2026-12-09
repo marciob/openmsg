@@ -15,6 +15,7 @@ import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
+import { findProgram } from "../programs.mjs";
 
 function root() {
   return process.env.OPENMSG_HOME ?? path.join(os.homedir(), ".openmsg");
@@ -106,7 +107,7 @@ function parse(stdout) {
 async function agentapi(port, token, args) {
   const env = { ...process.env, ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${port}`, ANTIGRAVITY_CSRF_TOKEN: token };
   try {
-    const { stdout } = await run(process.env.OPENMSG_AGY_BIN ?? "agy", ["agentapi", ...args], { env });
+    const { stdout } = await run(process.env.OPENMSG_AGY_BIN ?? findProgram("agy") ?? "agy", ["agentapi", ...args], { env });
     return parse(stdout);
   } catch (e) {
     return e.stdout ? parse(e.stdout) : { error: e.code === "ENOENT" ? "agy is not on the PATH" : e.message };

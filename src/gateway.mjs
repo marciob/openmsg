@@ -26,6 +26,7 @@ import * as places from "./places.mjs";
 import * as projectbox from "./projectbox.mjs";
 import * as inbound from "./inbound.mjs";
 import * as remote from "./remote.mjs";
+import * as files from "./files.mjs";
 import * as voiceowners from "./voiceowners.mjs";
 import * as mcpagents from "./mcpagents.mjs";
 import { agentsOfVendor } from "./registry.mjs";
@@ -254,6 +255,8 @@ async function handleRouting(request) {
       endpoint: advertised(),
       presence,
       routing,
+      // The files that this machine takes. Section 5.2 of the spec of 0.1.
+      files: remote.filesOffer(),
     }),
   };
 }
@@ -279,6 +282,9 @@ export function receive(wire, options = {}) {
 }
 
 async function receiveOne(wire, { deliver = deliverLocal, now = Date.now(), log = () => {}, via = "http" } = {}) {
+  // The files of a held message that no longer waits go first, before any
+  // limit, so a full queue does not keep them.
+  dropStaleHeldFiles(now);
   let opened;
   try {
     opened = remote.open(wire, { now });
@@ -299,7 +305,9 @@ async function receiveOne(wire, { deliver = deliverLocal, now = Date.now(), log 
     return { status: "refused", reason, detail: e.message, messageId: wire?.messageId ?? null };
   }
 
-  const { message, verified } = opened;
+  // The bytes of the files stay in memory. They reach the disk only after
+  // the checks of duplicate, limit, and permission. Rule 4 of section 5.2.
+  const { message, verified, files: fileBytes = [] } = opened;
   const record = {
     messageId: message.messageId,
     contextId: message.contextId,
@@ -307,7 +315,7 @@ async function receiveOne(wire, { deliver = deliverLocal, now = Date.now(), log 
     from: { owner: verified.owner, label: verified.label, fingerprint: verified.fingerprint, alias: message.openmsg.hops.at(-1) },
     target: { session: message.openmsg.target.session, epoch: message.openmsg.target.epoch },
     expiresAt: message.openmsg.expiresAt,
-    digest: remote.digestOf(message),
+    digest: opened.digest ?? remote.digestOf(message),
     via,
     message,
     verified,
@@ -354,6 +362,7 @@ async function receiveOne(wire, { deliver = deliverLocal, now = Date.now(), log 
   }
   if (stopped?.action === "hold") {
     inbound.put({ ...record, status: "held", reason: stopped.reason, detail: stopped.detail });
+    if (fileBytes.length) files.holdPut(record.messageId, fileBytes);
     log(`held ${message.messageId}: ${stopped.detail}`);
     return { status: "held", reason: stopped.reason, detail: stopped.detail, messageId: message.messageId };
   }
@@ -366,8 +375,9 @@ async function receiveOne(wire, { deliver = deliverLocal, now = Date.now(), log 
   }
   if (standing !== "accept") {
     // The message stays outside the context of the model. No model reads it,
-    // and no model writes a summary of it.
+    // and no model writes a summary of it. Its files wait apart from the store.
     inbound.put({ ...record, status: "held", reason: "permission-hold" });
+    if (fileBytes.length) files.holdPut(record.messageId, fileBytes);
     log(`held ${message.messageId} from ${verified.label} (${verified.owner}). Run: openmsg held`);
     return { status: "held", reason: "permission-hold", messageId: message.messageId };
   }
@@ -375,13 +385,16 @@ async function receiveOne(wire, { deliver = deliverLocal, now = Date.now(), log 
   // The message is on the disk before the adapter sees it. The reason says
   // which moment this row belongs to.
   inbound.put({ ...record, status: "queued", reason: "delivering", deliveryStartedAt: new Date(now).toISOString() });
-  return release(record, { deliver, now, log });
+  return release(record, { deliver, now, log, files: fileBytes });
 }
 
 // The last step. The gateway checks the rules again here, because a queue and
 // a held message both delay a message after the first check.
-export async function release(record, { deliver = deliverLocal, now = Date.now(), log = () => {} } = {}) {
+export async function release(record, { deliver = deliverLocal, now = Date.now(), log = () => {}, files: given = null } = {}) {
   const stop = (reason, detail) => {
+    // A message that stops here gives no file to the store, and the files of
+    // a held message go.
+    files.holdDrop(record.messageId);
     inbound.put({ ...record, status: reason === "expired" ? "expired" : "refused", reason, detail });
     log(`refused ${record.messageId}: ${detail ?? reason}`);
     return { status: reason === "expired" ? "expired" : "refused", reason, detail, messageId: record.messageId };
@@ -396,7 +409,7 @@ export async function release(record, { deliver = deliverLocal, now = Date.now()
     const name = places.nameOfPlace(record.target.session);
     const dir = placesOf(record.project).get(name);
     if (!dir) return stop("not-published", `no directory with the name ${name} is published in this project`);
-    return releaseToPlace(record, { dir, deliver, log, stop });
+    return releaseToPlace(record, { dir, deliver, log, stop, given });
   }
 
   const mine = await rowOf(record.project, record.target.session, record.message?.openmsg?.to?.vendor ?? null);
@@ -404,7 +417,7 @@ export async function release(record, { deliver = deliverLocal, now = Date.now()
     // A session of an open project that ended has no row. Its directory is
     // on record, and the message goes there.
     const ended = endedSession(record);
-    if (ended) return releaseToPlace(record, { dir: ended.dir, wasFor: ended, deliver, log, stop });
+    if (ended) return releaseToPlace(record, { dir: ended.dir, wasFor: ended, deliver, log, stop, given });
     return stop("not-published", "that session is not published in this project");
   }
   if (record.target.epoch !== mine.epoch) {
@@ -413,10 +426,13 @@ export async function release(record, { deliver = deliverLocal, now = Date.now()
   const agent = (await liveAgents(mine.vendor, { maxAgeMs: 0 })).find((a) => a.id === record.target.session);
   if (!agent) {
     const ended = endedSession(record, mine);
-    if (ended) return releaseToPlace(record, { dir: ended.dir, wasFor: ended, deliver, log, stop });
+    if (ended) return releaseToPlace(record, { dir: ended.dir, wasFor: ended, deliver, log, stop, given });
     return stop("session-gone", "that session does not run now");
   }
 
+  // Every rule passed. The files go into the store now, just before the agent.
+  const placedFiles = placeFiles(record, given);
+  if (placedFiles) return stop("bad-file", placedFiles);
   let result;
   try {
     result = await deliver(agent, record.message, { text: remote.render(record), parts: remote.layoutOf(record) });
@@ -432,6 +448,32 @@ export async function release(record, { deliver = deliverLocal, now = Date.now()
   return { status, messageId: record.messageId, transport: result.transport };
 }
 
+export function dropStaleHeldFiles(now = Date.now()) {
+  try {
+    const waiting = new Set(
+      inbound.list({ status: "held" }).filter((r) => Date.parse(r.expiresAt) > now).map((r) => r.messageId),
+    );
+    return files.pruneHeld((id) => waiting.has(id), now);
+  } catch {
+    return 0;
+  }
+}
+
+// The files of a message go into the store, from memory or from the files of
+// a held message. It changes record.message, and it gives null, or the reason
+// of a failure.
+function placeFiles(record, given) {
+  const pending = record.message.parts.some((p) => p.kind === "file" && !p.file?.uri);
+  if (!pending) return null;
+  try {
+    record.message = remote.withFiles(record.message, given ?? files.holdTake(record.messageId));
+  } catch (e) {
+    return e.message;
+  }
+  files.holdDrop(record.messageId);
+  return null;
+}
+
 // A message from an identity that speaks for the owner goes to the log that
 // the owner reads, as a message from a chat of the owner does.
 function recordVoice(record, agent) {
@@ -442,7 +484,8 @@ function recordVoice(record, agent) {
     from: `${o.from.vendor}:${o.from.name ?? o.from.id}@${record.verified?.label ?? record.from?.label}`,
     to: `${agent.vendor}:${agent.name}`,
     messageId: record.messageId,
-    text: record.message.parts.map((p) => p.text).join("\n"),
+    text: record.message.parts.filter((p) => p.kind === "text").map((p) => p.text).join("\n"),
+    files: record.message.parts.filter((p) => p.kind === "file"),
   });
 }
 
@@ -460,7 +503,10 @@ function endedSession(record, row = null) {
 // The message goes to a directory. A session that runs there takes it now.
 // With no session there, it waits in the box of the directory, and the hook
 // of the next session there gives it to that session.
-async function releaseToPlace(record, { dir, wasFor = null, deliver, log, stop }) {
+async function releaseToPlace(record, { dir, wasFor = null, deliver, log, stop, given = null }) {
+  // Every rule passed: the message goes to this directory, now or later.
+  const placedFiles = placeFiles(record, given);
+  if (placedFiles) return stop("bad-file", placedFiles);
   const placed = {
     place: places.nameOf(dir),
     wasFor: wasFor ? { alias: wasFor.alias, vendor: wasFor.vendor, session: wasFor.session } : null,
@@ -639,7 +685,16 @@ export function checkRoutingAnswer(answer, member, projectId) {
   // a message for a session goes to the machine that holds that session,
   // and the machines of one owner hold different keys.
   const sealTo = answer.delegation?.keys?.encryption ?? null;
-  return { ...answer, routing: (answer.routing ?? []).map((row) => ({ ...row, sealTo })) };
+  // The files that the machine that answered takes, from its signed answer.
+  // A machine of an earlier version says nothing, and takes text only.
+  const offer = answer.files && typeof answer.files === "object" ? answer.files : null;
+  // An offer counts only with known types and limits above zero.
+  const types = offer && Array.isArray(offer.types) ? offer.types.map(String).filter((t) => files.TYPES[t]) : [];
+  const filesOk =
+    offer && types.length > 0 && Number.isInteger(offer.maxFiles) && offer.maxFiles > 0 && Number.isInteger(offer.maxTotalBytes) && offer.maxTotalBytes > 0
+      ? { types, maxFiles: offer.maxFiles, maxTotalBytes: offer.maxTotalBytes }
+      : null;
+  return { ...answer, routing: (answer.routing ?? []).map((row) => ({ ...row, sealTo, files: filesOk })) };
 }
 
 export async function routingOf(member, projectId, { timeoutMs = 20_000 } = {}) {

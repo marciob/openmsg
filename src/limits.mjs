@@ -43,7 +43,9 @@ export function check(rows, { owner, project, session, now = Date.now(), limits 
       detail: `${owner} sent ${fromSender.length} messages in ${Math.round(limits.senderWindowMs / 60_000)} minutes`,
     };
   }
-  const held = rows.filter((r) => r.status === "held");
+  // A held message whose deadline passed no longer waits, and it does not
+  // fill the queue.
+  const held = rows.filter((r) => r.status === "held" && !(Date.parse(r.expiresAt) <= now));
   if (held.length >= limits.heldMax) {
     return { action: "refuse", reason: "queue-full", detail: `${held.length} messages wait for the owner` };
   }

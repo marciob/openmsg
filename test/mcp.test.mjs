@@ -322,5 +322,5 @@ test("over HTTP, a bad request gets the status for its fault", async () => {
   assert.equal((await post("not json")).status, 400);
   assert.equal((await post([{ jsonrpc: "2.0", id: 1, method: "ping" }])).status, 400);
   assert.equal((await post({ jsonrpc: "2.0", id: 1, method: "ping" }, { "mcp-method": "tools/list" })).status, 400);
-  assert.equal((await post("x".repeat(mcp.MAX_HTTP_BODY + 10))).status, 413);
+  assert.equal((await post("x".repeat(mcp.MAX_AUTHED_BODY + 10))).status, 413);
 });

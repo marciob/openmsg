@@ -127,8 +127,19 @@ function voiceFile() {
   return path.join(path.dirname(file()), "voice.jsonl");
 }
 
-export function recordVoice({ from, to, messageId, text }) {
+// A file of the message goes in the record by its type, name, hash, and
+// action URL, and not by its bytes.
+export function recordVoice({ from, to, messageId, text, files = [] }) {
   const line = { at: new Date().toISOString(), from, to, messageId, text };
+  if (files.length > 0) {
+    line.files = files.map((p) => ({
+      mimeType: p.file?.mimeType,
+      name: p.file?.name ?? null,
+      sha256: p.metadata?.sha256 ?? null,
+      url: String(p.file?.uri ?? "").startsWith("https:") ? p.file.uri : null,
+      actionUrl: p.metadata?.actionUrl ?? null,
+    }));
+  }
   fs.mkdirSync(path.dirname(voiceFile()), { recursive: true });
   fs.appendFileSync(voiceFile(), JSON.stringify(line) + "\n", { mode: 0o600 });
 }

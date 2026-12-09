@@ -11,6 +11,7 @@ import path from "node:path";
 import os from "node:os";
 import { execFileSync, spawn as spawnProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { findProgram, installDirs, PROGRAMS } from "./programs.mjs";
 import { claudeAgents, claudeConfigDirs, codexAgents, opencodeAgents, agyAgents, agyDir } from "./registry.mjs";
 
 const HOME = os.homedir();
@@ -157,6 +158,7 @@ const INHERITED = [
 // The agents that openmsg can open. "gemini" is the Antigravity CLI, which
 // replaced Gemini CLI for a personal account.
 export const VENDORS = ["claude", "codex", "opencode", "agy"];
+export { findProgram, installDirs };
 
 export function vendorOf(name) {
   const v = String(name ?? "claude").toLowerCase();
@@ -414,6 +416,17 @@ export async function open({
         "That answer is a permission of your user. Ask your user first. " +
         "After a yes, run the same command again with --trust-folder",
     );
+  }
+
+  // tmux runs the program with the PATH of its server, not with the PATH of
+  // this process, so the command holds the full path.
+  if (!program) {
+    program = findProgram(vendor);
+    if (!program) {
+      throw new Error(
+        `${PROGRAMS[vendor]} is not installed, or it is in no directory of PATH and in none of ${installDirs().join(", ")}`,
+      );
+    }
   }
 
   const name = `om-${slug(real)}-${randomBytes(2).toString("hex")}`;

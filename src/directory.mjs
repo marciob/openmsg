@@ -130,7 +130,7 @@ export function remoteAgents() {
         const age = Date.now() - Date.parse(m.routing.at);
         const status =
           row.vendor === "project" ? "directory" : row.live === false ? "ended" : age > STALE_MS ? "stale" : "live";
-        out.push({ address, owner: m.label, project: entry.label ?? entry.id, status, at: m.routing.at });
+        out.push({ address, owner: m.label, project: entry.label ?? entry.id, status, at: m.routing.at, files: row.files ?? null });
       }
     }
   }

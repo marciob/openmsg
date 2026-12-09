@@ -14,7 +14,8 @@
 // A sender is therefore the owner that the directory knows, or the message is
 // refused.
 import { canonicalBytes, canonical } from "./canonical.mjs";
-import { MAX_HOPS, shortId, layout, compose, header, RULE, VOICE, token, shownAddress } from "./envelope.mjs";
+import { MAX_HOPS, shortId, layout, compose, header, RULE, VOICE, token, shownAddress, fileLines } from "./envelope.mjs";
+import * as files from "./files.mjs";
 import * as voiceowners from "./voiceowners.mjs";
 import * as identity from "./identity.mjs";
 import * as directory from "./directory.mjs";
@@ -32,6 +33,33 @@ export const DEFAULT_TTL_MS = 15 * 60 * 1000;
 // relay does not answer, the gateway of the receiver is offline, or the
 // session does not run now. A machine that sleeps for a night still takes it.
 export const WAIT_TTL_MS = 24 * 3600 * 1000;
+
+// The files of one message between two people. The bytes travel inside the
+// sealed envelope, so no storage outside the two machines holds them. The
+// sealed message has a limit of 768 KiB (rule 9 of section 4), and base64 and
+// the seal make the bytes bigger, so the files of one message are small.
+// Section 5.2 of this spec.
+export const FILE_LIMITS = Object.freeze({ maxFiles: 3, maxTotalBytes: 384 * 1024 });
+
+// What this machine takes, in the signed routing answer. A sender sends a file
+// only to a machine that says this. Rule 2 of section 5.2.
+export function filesOffer() {
+  return { types: Object.keys(files.TYPES), maxFiles: FILE_LIMITS.maxFiles, maxTotalBytes: FILE_LIMITS.maxTotalBytes };
+}
+
+// The part of the wire for one file of the store of the sender: the bytes, the
+// type, the name, the size, the hash, and the action URL.
+export function wirePart(part) {
+  const local = files.storedPath(part);
+  if (!local) throw fail("bad-file", "a file for another person must be a file of this machine. A URL does not go");
+  const bytes = files.readStored(local, part.file.mimeType);
+  if (!bytes) throw fail("bad-file", `the file ${part.file.name ?? local} is no longer of type ${part.file.mimeType}`);
+  return {
+    kind: "file",
+    file: { bytes: bytes.toString("base64"), mimeType: files.normalType(part.file.mimeType), name: part.file.name ?? null },
+    metadata: { size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), actionUrl: part.metadata?.actionUrl ?? null },
+  };
+}
 
 // An error of this module carries a reason. The gateway of phase 3 turns a
 // reason into a state: refused, held, or expired.
@@ -59,6 +87,7 @@ export function createRemote({
   expiresAt = null,
   ttlMs = DEFAULT_TTL_MS,
   now = Date.now(),
+  attachments = [],
 }) {
   if (!from?.owner) throw fail("bad-shape", "the sender needs an owner id");
   if (!project?.id) throw fail("bad-shape", "the message needs a project");
@@ -66,14 +95,16 @@ export function createRemote({
   if (target.project !== project.id) {
     throw fail("bad-shape", `the target names the project ${target.project}, and the message names ${project.id}`);
   }
-  if (typeof text !== "string" || text.length === 0) throw fail("bad-shape", "the message needs text");
+  if (typeof text !== "string" || (text.length === 0 && attachments.length === 0)) throw fail("bad-shape", "the message needs text, a file, or both");
+  const fileParts = attachments.map((p) => (typeof p.file?.bytes === "string" ? p : wirePart(p)));
+  checkWireFiles(fileParts);
   const message = {
     kind: "message",
     messageId: randomUUID(),
     contextId: contextId ?? randomUUID(),
     role: "agent",
     createdAt: new Date(now).toISOString(),
-    parts: [{ kind: "text", text }],
+    parts: [...(text ? [{ kind: "text", text }] : []), ...fileParts],
     openmsg: {
       version: VERSION,
       from,
@@ -102,16 +133,15 @@ export function createRemote({
 // covers never reaches the model.
 export function signedView(message) {
   const o = message.openmsg ?? {};
-  for (const part of message.parts ?? []) {
-    if (part.kind !== "text") throw fail("bad-shape", `version 0.2 carries text, and this part is ${part.kind}`);
-  }
+  const parts = (message.parts ?? []).map(viewOfPart);
+  if (parts.length === 0) throw fail("bad-shape", "the message has no part");
   return {
     kind: "message",
     messageId: message.messageId,
     contextId: message.contextId,
     role: message.role,
     createdAt: message.createdAt,
-    parts: (message.parts ?? []).map((p) => ({ kind: "text", text: p.text })),
+    parts,
     openmsg: {
       version: o.version,
       from: agentView(o.from),
@@ -136,6 +166,109 @@ export function signedView(message) {
       delegation: o.delegation ?? null,
     },
   };
+}
+
+// A part of the signed view. A text part is as before, so a message of text
+// gives the same bytes to sign as in each earlier version. A file part holds
+// a fixed list of fields, and the bytes: never a URI, because a URI of the
+// sender names a file of the machine of the sender, or a place that the
+// receiver must not reach. Rule 3 of section 5.2.
+function viewOfPart(p) {
+  if (p?.kind === "text") return { kind: "text", text: p.text };
+  if (p?.kind === "file") {
+    if (typeof p.file?.bytes !== "string") throw fail("bad-shape", "a file of version 0.2 carries its bytes, and no URI");
+    return {
+      kind: "file",
+      file: { bytes: p.file.bytes, mimeType: String(p.file.mimeType ?? ""), name: p.file.name ?? null },
+      metadata: { size: p.metadata?.size ?? null, sha256: p.metadata?.sha256 ?? null, actionUrl: p.metadata?.actionUrl ?? null },
+    };
+  }
+  throw fail("bad-shape", `version 0.2 carries text and files, and this part is ${String(p?.kind).slice(0, 40)}`);
+}
+
+// The checks of the count and the total size of the files of the wire.
+function checkWireFiles(parts) {
+  if (parts.length > FILE_LIMITS.maxFiles) throw fail("bad-file", `a message to another person takes ${FILE_LIMITS.maxFiles} files or fewer`);
+  // The size of the decoded bytes, exactly: base64 with its padding.
+  const total = parts.reduce((n, p) => n + Buffer.byteLength(String(p.file.bytes), "base64"), 0);
+  if (total > FILE_LIMITS.maxTotalBytes) {
+    throw fail("bad-file", `the files are ${total} bytes, and a message to another person takes ${FILE_LIMITS.maxTotalBytes} bytes of files at most`);
+  }
+}
+
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+
+// The receiver checks each file after the signature, in memory. Nothing goes
+// to the disk here: a message that a later rule refuses (a duplicate, a limit,
+// a permission) leaves no file. A file that fails a check stops the whole
+// message, because a message with a part taken away is not the message that
+// the sender signed. Rule 4 of section 5.2. It gives the bytes of each file.
+export function checkFiles(view) {
+  const fileParts = view.parts.filter((p) => p.kind === "file");
+  if (fileParts.length === 0) return [];
+  checkWireFiles(fileParts);
+  return fileParts.map((p) => {
+    const data = p.file.bytes;
+    if (!BASE64.test(data) || data.length % 4 !== 0) throw fail("bad-file", "the bytes of a file are not base64");
+    const bytes = Buffer.from(data, "base64");
+    if (bytes.length !== p.metadata.size) throw fail("bad-file", `a file says ${p.metadata.size} bytes, and it holds ${bytes.length}`);
+    const sha = createHash("sha256").update(bytes).digest("hex");
+    if (sha !== p.metadata.sha256) throw fail("bad-file", "the hash of a file does not match its bytes");
+    try {
+      files.typeOf(bytes, p.file.mimeType);
+      if (p.metadata.actionUrl) files.checkUrl(p.metadata.actionUrl, "the action URL");
+    } catch (e) {
+      throw fail("bad-file", e.message);
+    }
+    return bytes;
+  });
+}
+
+// The message without the bytes of its files: what the gateway keeps in its
+// store of messages. Each file part keeps its type, name, size, hash, and
+// action URL, and it has no URI until the files go into the store.
+export function stripFiles(view) {
+  return {
+    ...view,
+    parts: view.parts.map((p) =>
+      p.kind === "file"
+        ? { kind: "file", file: { mimeType: files.normalType(p.file.mimeType), name: p.file.name ?? null }, metadata: { ...p.metadata } }
+        : p,
+    ),
+  };
+}
+
+// The message with each file in the store of this machine. The gateway calls
+// it just before it gives the message to an agent, after every rule passed.
+// The bytes must still match the hash of the signed message.
+export function withFiles(message, buffers) {
+  const fileParts = message.parts.filter((p) => p.kind === "file");
+  if (fileParts.length === 0) return message;
+  if (!Array.isArray(buffers) || buffers.length !== fileParts.length) throw fail("bad-file", "the bytes of the files of this message are gone");
+  let i = 0;
+  const parts = message.parts.map((p) => {
+    if (p.kind !== "file") return p;
+    const bytes = buffers[i++];
+    if (createHash("sha256").update(bytes).digest("hex") !== p.metadata.sha256) throw fail("bad-file", "the bytes of a file changed");
+    try {
+      return files.putBytes(bytes, { mimeType: p.file.mimeType, name: p.file.name, actionUrl: p.metadata.actionUrl });
+    } catch (e) {
+      throw fail("bad-file", e.message);
+    }
+  });
+  return { ...message, parts };
+}
+
+// The lines that say what files a message holds, before they are in the
+// store: for the owner who reads a held message.
+export function pendingFileLines(message) {
+  return message.parts
+    .filter((p) => p.kind === "file")
+    .map((p, i) => {
+      const about = [token(p.file.mimeType), files.sizeText(p.metadata?.size), p.file.name ? token(p.file.name) : null].filter(Boolean).join(", ");
+      const click = p.metadata?.actionUrl ? `, opens on click: ${p.metadata.actionUrl}` : "";
+      return `Attachment ${i + 1}: ${about}${click}`;
+    });
 }
 
 function agentView(agent) {
@@ -304,10 +437,19 @@ export function open(wire, { now = Date.now() } = {}) {
     throw fail("hop-limit", `this conversation passed through more than ${MAX_HOPS} agents`);
   }
 
+  // The digest is of the signed view, with the bytes of each file. The files
+  // then go into the store, and the message that the gateway keeps holds their
+  // paths, not their bytes.
+  const digest = createHash("sha256").update(canonicalBytes(view)).digest("hex");
+  const fileBytes = checkFiles(view);
+
   // The verified data stays beside the envelope, in its own object. The
-  // gateway must not write it into a signed field.
+  // gateway must not write it into a signed field. The bytes of the files
+  // stay in memory, beside the message.
   return {
-    message: view,
+    message: stripFiles(view),
+    files: fileBytes,
+    digest,
     verified: {
       owner: member.ownerId,
       label: member.label,
@@ -348,9 +490,10 @@ export function layoutOf({ message, verified, placed = null }) {
     : [];
   return layout(
     header([["From", who], ["Project", token(o.project.label ?? verified.project)], ["Id", id], ...device]),
-    message.parts.map((p) => p.text).join("\n"),
+    message.parts.filter((p) => p.kind === "text").map((p) => p.text).join("\n"),
     [
       RULE,
+      ...fileLines(message),
       // An identity of the owner on another machine, such as a bot that the
       // owner talks to from a phone, when the owner marked it.
       ...(voiceowners.speaksForOwner(verified.owner)

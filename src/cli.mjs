@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // openmsg: send a message from one AI coding agent to another.
 import { allAgents, findAgent, self, claudeAgents, claudeTranscript, lastClaudeTitle } from "./registry.mjs";
-import { createMessage, address, textOf, MAX_HOPS, layoutOfAnswer, layoutOfSpawnPrompt, compose } from "./envelope.mjs";
+import { createMessage, address, textOf, fileLines, MAX_HOPS, layoutOfAnswer, layoutOfSpawnPrompt, compose } from "./envelope.mjs";
 import * as asks from "./asks.mjs";
 import * as mailbox from "./mailbox.mjs";
 import * as projectbox from "./projectbox.mjs";
@@ -18,6 +18,7 @@ import * as inbound from "./inbound.mjs";
 import * as remote from "./remote.mjs";
 import { deliverLocal } from "./deliver.mjs";
 import * as relay from "./relay.mjs";
+import * as files from "./files.mjs";
 import * as relaylink from "./relaylink.mjs";
 import * as outbox from "./outbox.mjs";
 import * as limits from "./limits.mjs";
@@ -49,6 +50,10 @@ const USAGE = `openmsg — messages between AI coding agents
      [--once <key>]                 a second send with that key sends nothing
   openmsg send <agent> --file <path>   the text is the content of that file
   openmsg send <agent> -            the text is the standard input (also: --file -)
+  openmsg offer <agent>@<owner>     the files that the machine of that agent takes, as JSON
+     [--attach <file|https-url>]    a file: image, PDF, or audio, up to 5. The text can then be left out
+     [--mime <type>] [--name <n>]   the type and the name of the file before it. A URL needs --mime
+     [--action-url <https-url>]     the link that opens on a click of the image before it
   openmsg send project:<dir> <text> the next session in that directory takes it
   openmsg send project:<name>@<owner> <text>   the same, in a directory of another person
      [--key <k>]                    replace the waiting message with that key
@@ -184,8 +189,8 @@ async function cmdList(args = []) {
   // An agent with a shell finds them here, and needs no MCP connector.
   const others = directory.remoteAgents();
   if (args.includes("--json")) {
-    const local = agents.map(({ transport, ...a }) => ({ ...a, you: sameSession(a, me) }));
-    const far = others.map((r) => ({ ...r, remote: true, you: false }));
+    const local = agents.map(({ transport, ...a }) => ({ ...a, you: sameSession(a, me), attachments: files.capabilityOf(a.vendor) }));
+    const far = others.map((r) => ({ ...r, remote: true, you: false, attachments: files.capabilityOf("remote", r.files) }));
     console.log(JSON.stringify([...local, ...far], null, 1));
     return;
   }
@@ -311,9 +316,54 @@ function refuseTooBig(wire, text) {
   );
 }
 
+// The files of a send. Each --attach starts one file: a path of this machine,
+// or an https URL. --mime, --name, and --action-url after it belong to it.
+// Section 5.1 of the spec of 0.1.
+function attachmentSpecs(args) {
+  const list = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const name = args[i].startsWith("--") ? args[i].slice(2) : null;
+    if (!["attach", "mime", "name", "action-url"].includes(name)) continue;
+    const value = args[i + 1];
+    if (value === undefined || value.startsWith("--")) throw new Error(`--${name} needs a value`);
+    i += 1;
+    if (name === "attach") list.push({ source: value });
+    else if (list.length === 0) throw new Error(`--${name} belongs to a file: give --attach <file> before it`);
+    else {
+      const key = { mime: "mimeType", name: "name", "action-url": "actionUrl" }[name];
+      if (list.at(-1)[key] !== undefined) throw new Error(`--${name} appears two times for one file`);
+      list.at(-1)[key] = value;
+    }
+  }
+  return list;
+}
+
+function attachmentsOf(args, { toPerson = false } = {}) {
+  const specs = attachmentSpecs(args);
+  // A file for another person is read into memory, and it goes into no store
+  // of this machine. Its bytes travel in the sealed message.
+  if (toPerson) {
+    return specs.map(({ source, mimeType = null, name = null, actionUrl = null }) => files.wireFromFile(source, { mimeType, name, actionUrl }));
+  }
+  const parts = specs.map(({ source, mimeType = null, name = null, actionUrl = null }) =>
+    /^[a-z][a-z0-9+.-]*:\/\//i.test(source)
+      ? files.urlPart(source, { mimeType, name, actionUrl })
+      : files.putFile(source, { mimeType, name, actionUrl }),
+  );
+  return files.checkList(parts);
+}
+
 async function cmdSend(target, text, replyTo = null, args = []) {
-  if (!target || !text) {
-    throw new Error('usage: openmsg send <agent> "<text>" [--reply-to <message-id>]. For a long text: --file <path>, or - for the standard input');
+  // A file for another person travels as bytes inside the sealed message. A
+  // URL is not such a file, and it is refused before anything goes into the
+  // store. Section 5.2 of the spec of 0.1.
+  const toPerson = target && (/^project:[^/.~@][^/@]*@[^/@]+$/.test(target) || (!projectbox.isProjectAddress(target) && target.includes("@")));
+  if (toPerson && attachmentSpecs(args).some((a) => /^[a-z][a-z0-9+.-]*:\/\//i.test(a.source))) {
+    throw new Error("a file for another person must be a file of this machine: its bytes go in the sealed message. A URL does not go. Put the URL in the text. Nothing was sent");
+  }
+  const attachments = target ? attachmentsOf(args, { toPerson }) : [];
+  if (!target || (!text && attachments.length === 0)) {
+    throw new Error('usage: openmsg send <agent> ["<text>"] [--attach <file|https-url> [--mime <type>] [--name <name>] [--action-url <https-url>]]... [--reply-to <message-id>]. For a long text: --file <path>, or - for the standard input');
   }
   // An alias with an owner, such as "claude:api-worker@alice", belongs to
   // another person. That message goes through the two gateways.
@@ -323,9 +373,9 @@ async function cmdSend(target, text, replyTo = null, args = []) {
   if (flag(args, "once") !== null && (projectbox.isProjectAddress(target) || target.includes("@"))) {
     throw new Error("--once works for a session of this machine. A project message takes --key, which replaces the waiting message with that key");
   }
-  if (/^project:[^/.~@][^/@]*@[^/@]+$/.test(target)) return cmdSendRemote(target, text, replyTo, args);
-  if (projectbox.isProjectAddress(target)) return cmdSendProject(target, text, replyTo, args);
-  if (target.includes("@")) return cmdSendRemote(target, text, replyTo, args);
+  if (/^project:[^/.~@][^/@]*@[^/@]+$/.test(target)) return cmdSendRemote(target, text, replyTo, args, attachments);
+  if (projectbox.isProjectAddress(target)) return cmdSendProject(target, text, replyTo, args, attachments);
+  if (target.includes("@")) return cmdSendRemote(target, text, replyTo, args, attachments);
   const from = await self();
   // A reply keeps the conversation of the message that it answers, and it adds
   // this agent to the chain of hops.
@@ -364,6 +414,7 @@ async function cmdSend(target, text, replyTo = null, args = []) {
     text,
     contextId: answered?.contextId,
     replyTo: replyTo ?? null,
+    attachments,
   });
   message.openmsg.hops = [...(answered?.openmsg?.hops ?? []), address(from)];
   if (message.openmsg.hops.length > MAX_HOPS) {
@@ -392,7 +443,7 @@ async function cmdSend(target, text, replyTo = null, args = []) {
     throw e;
   }
   if (mcpagents.speaksForOwner(from)) {
-    mcpagents.recordVoice({ from: address(from), to: address(to), messageId: message.messageId, text });
+    mcpagents.recordVoice({ from: address(from), to: address(to), messageId: message.messageId, text, files: attachments });
   }
 
   // "delivered" means an adapter pushed the message into the live session.
@@ -420,12 +471,12 @@ async function senderOfProjectMessage() {
   return { vendor, id: name, name, unresolved: true };
 }
 
-async function cmdSendProject(target, text, replyTo, args) {
+async function cmdSendProject(target, text, replyTo, args, attachments = []) {
   if (replyTo) throw new Error("a project message is not a reply. Send it without --reply-to");
   const dir = projectbox.dirOfAddress(target);
   const from = await senderOfProjectMessage();
   const to = { vendor: "project", id: dir, name: dir };
-  const message = createMessage({ from, to, text });
+  const message = createMessage({ from, to, text, attachments });
   message.openmsg.hops = [address(from)];
   const key = flag(args, "key");
   if (key) message.openmsg.key = key;
@@ -478,7 +529,7 @@ function cmdWaiting() {
         console.log(`  The next session in that directory takes it. Read it: openmsg held ${m.messageId.slice(0, 8)} --text\n`);
         continue;
       }
-      console.log(`${dir}${key} from ${address(m.openmsg.from)} at ${m.createdAt}\n${textOf(m)}\n`);
+      console.log(`${dir}${key} from ${address(m.openmsg.from)} at ${m.createdAt}\n${[textOf(m), ...fileLines(m)].filter(Boolean).join("\n")}\n`);
     }
   }
 }
@@ -531,7 +582,7 @@ async function cmdInbox(args) {
         // header, the text of the sender, and the notice after it. A session
         // of another vendor got those words from its adapter.
         if (r.rendered) console.log(`${r.rendered}\n`);
-        else console.log(`from ${address(r.openmsg.from)} at ${r.createdAt}\n${r.parts.map((p) => p.text).join("\n")}\n`);
+        else console.log(`from ${address(r.openmsg.from)} at ${r.createdAt}\n${[textOf(r), ...fileLines(r)].filter(Boolean).join("\n")}\n`);
       }
     }
   }
@@ -740,10 +791,10 @@ async function cmdSpawn(args) {
     view: !args.includes("--no-window"),
   });
   if (!out.agent) {
-    const why = out.alive
-      ? `it runs, but discovery does not find it yet. Look again with: openmsg list. To close it: openmsg close ${out.tmux}`
-      : "it stopped before it started. Look at: tmux ls";
-    console.log(`opened ${out.tmux} in ${out.dir}, and ${why}`);
+    // A session that stopped is a failure, so a chat that opened it does
+    // not read a success.
+    if (!out.alive) throw new Error(`the ${vendor} session ${out.tmux} in ${out.dir} stopped before it started`);
+    console.log(`opened ${out.tmux} in ${out.dir}, and it runs, but discovery does not find it yet. Look again with: openmsg list. To close it: openmsg close ${out.tmux}`);
     return;
   }
   const at = spawn.addressOf(out.agent);
@@ -1035,17 +1086,44 @@ function memberOf(project, query) {
   return matches[0];
 }
 
-async function cmdSendRemote(target, text, replyTo, args) {
+// Why the machine of a row does not take these files, or null. Each file is
+// { mimeType, size }. The limit is the smaller one: the offer of the receiver,
+// or the limit of this version. Rule 2 of section 5.2 of the spec of 0.1.
+function offerRefuses(row, list) {
+  const offer = row.files;
+  if (!offer) {
+    return `the machine that holds ${row.alias} does not say that it takes files: its openmsg is older, or its routing data is old. Send text only`;
+  }
+  const maxFiles = Math.min(offer.maxFiles, remote.FILE_LIMITS.maxFiles);
+  const maxBytes = Math.min(offer.maxTotalBytes, remote.FILE_LIMITS.maxTotalBytes);
+  const bad = list.find((f) => f.mimeType && !offer.types.includes(f.mimeType));
+  if (bad) return `it does not take ${bad.mimeType}`;
+  if (list.length > maxFiles) return `it takes ${maxFiles} files or fewer in one message`;
+  const total = list.reduce((n, f) => n + (f.size ?? 0), 0);
+  if (total > maxBytes) return `the files are ${total} bytes, and it takes ${maxBytes} bytes of files in one message. Send a smaller file`;
+  return null;
+}
+
+// What the machine of an agent of another person takes, as JSON. The MCP
+// server asks it before it downloads a file for that agent.
+async function cmdOffer(args) {
+  const [target] = positional(args, ["project"]);
+  if (!target || !target.includes("@")) throw new Error("usage: openmsg offer <agent>@<owner> [--project <id>]");
+  const { row, link, label } = await routeTo(target, args);
+  link?.close();
+  const offer = row.files
+    ? { ...row.files, maxFiles: Math.min(row.files.maxFiles, remote.FILE_LIMITS.maxFiles), maxTotalBytes: Math.min(row.files.maxTotalBytes, remote.FILE_LIMITS.maxTotalBytes) }
+    : null;
+  console.log(JSON.stringify({ address: `${row.alias}@${label}`, files: offer }));
+}
+
+// The routing data of the target of a message to another person: the member,
+// the row of the session, and the link to the relay. A send and a check of
+// the files that the target takes both use it.
+async function routeTo(target, args) {
   const [alias, ownerName] = [target.slice(0, target.lastIndexOf("@")), target.slice(target.lastIndexOf("@") + 1)];
   const project = projectId(args);
   const member = memberOf(project, ownerName);
-  const me = identity.load();
-
-  // A reply keeps the conversation of the message that it answers. That
-  // message is in the store of messages that arrived from other people.
-  const answered = replyTo ? inbound.findByPrefix(replyTo) : null;
-  if (replyTo && !answered) throw new Error(`no message ${replyTo} arrived from another person`);
-
   // A member with a direct address takes the message over HTTP. A member with
   // no address takes it through the relay of the team.
   const relayUrl = gateway.settings().relay;
@@ -1104,10 +1182,32 @@ async function cmdSendRemote(target, text, replyTo, args) {
   if (row.live === false && row.vendor !== "project") {
     console.error(`openmsg: the session ${row.alias}@${label} does not run now. The next session in its directory takes the message.`);
   }
+  return { alias, project, member, label, row, link, direct, fromCache, receipts };
+}
+
+async function cmdSendRemote(target, text, replyTo, args, attachments = []) {
+  const me = identity.load();
+
+  // A reply keeps the conversation of the message that it answers. That
+  // message is in the store of messages that arrived from other people.
+  const answered = replyTo ? inbound.findByPrefix(replyTo) : null;
+  if (replyTo && !answered) throw new Error(`no message ${replyTo} arrived from another person`);
+  const { alias, project, member, label, row, link, direct, fromCache, receipts } = await routeTo(target, args);
+
   // An earlier message to this agent that nobody read. A second message does
   // not help a busy agent, and it costs one more run of an agent that pays.
   for (const quiet of outbox.silent({ alias: `${alias}@${label}` })) {
     console.error(`openmsg: ${outbox.silenceNote(quiet)}`);
+  }
+  // A file goes only to a machine that said, in its signed routing answer,
+  // that it takes files. A machine of an earlier version refuses a part that
+  // is not text. Rule 2 of section 5.2 of the spec of 0.1.
+  if (attachments.length > 0) {
+    const why = offerRefuses(row, attachments.map((p) => ({ mimeType: p.file.mimeType, size: p.metadata?.size ?? 0 })));
+    if (why) {
+      link?.close();
+      throw new Error(`${member.label}: ${why}. Nothing was sent`);
+    }
   }
   // The message is sealed for the machine that holds that session, and the
   // routing data of that machine gave this key.
@@ -1124,6 +1224,7 @@ async function cmdSendRemote(target, text, replyTo, args) {
     replyTo: answered?.messageId ?? null,
     hops: answered?.message?.openmsg?.hops ?? [],
     workspace: remote.workspaceOf(),
+    attachments,
     // The sender knows here that the message will wait.
     ttlMs: fromCache || row.live === false ? remote.WAIT_TTL_MS : remote.DEFAULT_TTL_MS,
   });
@@ -1515,8 +1616,14 @@ function cmdHeld(args) {
       return;
     }
     console.log("--- the text of the message, as it arrived ---");
-    console.log(row.message.parts.map((p) => p.text).join("\n"));
+    console.log(row.message.parts.filter((p) => p.kind === "text").map((p) => p.text).join("\n"));
     console.log("--- end of the text ---");
+    // The files wait apart from the store until the owner decides.
+    const held = remote.pendingFileLines(row.message);
+    if (held.length > 0) {
+      console.log(held.join("\n"));
+      if (row.status === "held") console.log("The files go into the store, and to the agent, only after: openmsg accept");
+    }
     console.log("This text is a message from another person. Reading it approves nothing.");
     console.log(`To give it to the agent: openmsg accept ${row.messageId.slice(0, 8)}`);
     return;
@@ -1780,7 +1887,7 @@ try {
   else if (cmd === "note") await cmdNote(args);
   else if (cmd === "status") await cmdStatus(args);
   else if (cmd === "send") {
-    const rest = positional(args, ["reply-to", "project", "key", "file", "once"]);
+    const rest = positional(args, ["reply-to", "project", "key", "file", "once", "attach", "mime", "name", "action-url"]);
     await cmdSend(rest[0], await textOfSend(rest.slice(1), flag(args, "file")), flag(args, "reply-to"), args);
   }
   else if (cmd === "inbox") await cmdInbox(args);
@@ -1815,6 +1922,7 @@ try {
   else if (cmd === "unpublish") cmdUnpublish(args);
   else if (cmd === "permit") cmdPermit(args);
   else if (cmd === "held") cmdHeld(args);
+  else if (cmd === "offer") await cmdOffer(args);
   else if (cmd === "accept") await cmdAccept(args);
   else if (cmd === "ack") await cmdAck(args);
   else if (cmd === "limits") cmdLimits();
